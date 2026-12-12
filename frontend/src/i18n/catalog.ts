@@ -927,7 +927,7 @@ export const messages = {
   "settings.maintenance.description": ["可重命名、合并标签，或清理没有关联任何音频的 orphan tags。", "Rename or merge tags, or remove orphan tags that are not associated with any audio."],
   "settings.maintenance.noTags": ["暂无标签", "No tags"],
   "settings.archive.title": ["可移植归档与诊断", "Portable archive and diagnostics"],
-  "settings.archive.description": ["归档包含资料库元数据、正式标签、播放列表、转写修订、章节、保存视图、质量问题和必要审计；不包含凭据、Token 或音频文件。导入必须先 dry-run。", "Archives include library metadata, tags, playlists, transcript revisions, chapters, saved views, quality issues, and required audit data. Credentials, tokens, and audio files are excluded. Import always starts with a dry run."],
+  "settings.archive.description": ["归档不含原始音频、服务商密钥设置或本地 Token。文件名、转写和 Agent 记录可能含隐私，请勿公开分享。ZIP 和解压内容各限 64 MiB，导入前须预检。", "Archives omit audio, provider key settings and the local token. Keep filenames, transcripts and Agent records private. The ZIP and expanded data each have a 64 MiB limit. Run a dry run before import."],
   "settings.archive.export": ["导出当前格式归档", "Export current-format archive"],
   "settings.archive.dryRun": ["选择归档并 Dry-run", "Choose archive and dry-run"],
   "settings.archive.reportTitle": ["导入预检报告", "Import preflight report"],
@@ -940,7 +940,7 @@ export const messages = {
   "settings.maintenance.rename": ["重命名", "Rename"],
   "settings.maintenance.merge": ["合并", "Merge"],
   "settings.backup.title": ["数据库备份与恢复", "Database backup and restore"],
-  "settings.backup.description": ["快照包含资料库数据库中的元数据、标签、播放列表、转写文本、任务历史和设置，不包含原始音频、模型缓存或导出文件。恢复前会自动创建当前数据库的安全快照。", "Snapshots contain library metadata, tags, playlists, transcripts, task history, and settings. They do not include original audio, model caches, or exports. A safety snapshot of the current database is created before every restore."],
+  "settings.backup.description": ["快照是完整的数据库副本，可能含 API 密钥、路径和转写，请妥善保管。原始音频、模型缓存和导出文件需另行备份。恢复前会自动创建安全快照。", "Snapshots copy the entire database and may contain API keys, paths and transcripts. Keep them private. Back up audio, model caches and exports separately. A safety snapshot is created before restore."],
   "settings.backup.create": ["创建快照", "Create snapshot"],
   "settings.backup.createTitle": ["创建数据库快照", "Create database snapshot"],
   "settings.backup.createMessage": ["可填写一个便于识别的名称；留空时使用“手动备份”。创建后会立即执行完整性校验。", "Optionally enter a recognizable name. A blank name uses “Manual backup”. The snapshot is verified immediately after creation."],
@@ -1145,6 +1145,10 @@ export const messages = {
   "errors.cover.file_missing": ["封面文件缺失。", "Cover file is missing."],
   "errors.cover.unsupported_format": ["不支持该图片格式。", "This image format is not supported."],
   "errors.cover.empty": ["封面文件为空。", "The cover file is empty."],
+  "errors.archive.too_large": [
+    "归档 ZIP 和解压后的文件总大小各自不能超过 64 MiB。大型资料库请使用数据库快照备份。",
+    "The ZIP and its expanded contents must each fit within 64 MiB. Use a database snapshot for larger libraries."
+  ],
   "errors.cover.too_large": ["封面文件过大。", "The cover file is too large."],
   "errors.request.body_too_large": ["请求内容过大。", "The request body is too large."],
   "errors.transcript.not_found": ["找不到转写文本。", "Transcript not found."],

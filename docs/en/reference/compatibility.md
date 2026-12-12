@@ -26,10 +26,13 @@ and verify the ZIP checksum before replacing Lite. Historical releases retain th
 
 - Lite 2.0 opens schema v6 libraries from `0.9.0-beta.1` and `1.0.0` directly.
   Changing the application version does not rewrite library records.
-- The database must have one valid `app_schema` marker. Older, newer, unmarked, or corrupt databases
-  are rejected before table creation or writes, leaving the original untouched.
+- Startup can initialize an empty database. If user tables exist, Audux checks for a single valid
+  `app_schema` marker at v6 before creating tables or writing. A missing, invalid or incompatible
+  marker blocks startup. This version check cannot rule out other corruption. Snapshot validation
+  also runs SQLite `PRAGMA quick_check`.
 - Portable archives are `audux-archive` v1 bound to schema v6. Lite imports only the current format,
-  first through dry-run and then transactionally into an empty library.
+  first through dry-run and then transactionally into an empty library. Both the ZIP and its
+  expanded JSON total are limited to 64 MiB on import and export.
 - Saved-view queries, agent-session exports, restore requests, and Whisper component manifests are
   format v1 and remain strictly version-validated.
 
@@ -60,7 +63,8 @@ validation, approval, and transaction boundaries.
 - If the LLM is unavailable or lacks tool calling, agent runs fail or fall back to ordinary
   generation without affecting playback, manual metadata/tags/playlists, transcript browsing, FTS,
   backup, or export.
-- Without embeddings, retrieval reports `fts` and a fallback reason and continues with FTS5.
+- Segment retrieval uses SQLite FTS5. Only explicit `hybrid` requests return
+  `fallback_reason=embedding_not_configured`. For `auto` and `fts` it is `null`.
 - Remote providers are off by default; non-loopback endpoints receive data only after explicit
   consent.
 
@@ -68,7 +72,7 @@ validation, approval, and transaction boundaries.
 
 Public-contract deprecations are recorded in release notes and here; fields are not silently
 removed. A stable update that changes schema must first create and validate a `pre_update` snapshot.
-Active tasks or a snapshot failure block installation.
+If a task or error blocks the snapshot, postpone the manual update.
 
 Rollback procedure:
 
@@ -78,7 +82,7 @@ Rollback procedure:
    database may be reused.
 4. Run library health and rebuild FTS, then sample transcript revisions, tags, and playlists.
 
-Database snapshots do not contain original audio, model caches, or ordinary exports. Browser-lite
+Snapshots can contain API keys and must be kept private. Back up audio, model caches and exports separately. Browser-lite
 does not replace itself; rollback requires manually replacing the executable.
 
 ## Known limitations
@@ -87,6 +91,6 @@ does not replace itself; rollback requires manually replacing the executable.
 - Audux does not modify, move, or delete original audio. Removing a library record is not deleting
   the source file.
 - Archives exclude original audio; imported records must be relinked inside trusted media roots.
-- Embeddings are optional. SQLite FTS5 is the reproducible Lite retrieval baseline.
+- Lite 2.0 ships FTS5 only. Optional embeddings are planned for v2.1.
 - ASR/LLM quality depends on the model and hardware. Unsupported model claims, tags, or corrections
   cannot bypass backend validation and user approval to become accepted content.

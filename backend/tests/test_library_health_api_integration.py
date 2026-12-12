@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from sqlmodel import Session, select
 
+from app.modules.retrieval import indexes
 from app.models import (
     AudioItem,
     AudioTag,
@@ -371,7 +372,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
         def fail_index(*args, **kwargs):
             raise RuntimeError("injected FTS failure")
 
-        monkeypatch.setattr(health_service, "rebuild_audio_search_index", fail_index)
+        monkeypatch.setattr(indexes, "refresh_indexes", fail_index)
         with Session(self.engine) as session:
             with pytest.raises(RuntimeError, match="injected FTS failure"):
                 health_service.commit_safe_relink(

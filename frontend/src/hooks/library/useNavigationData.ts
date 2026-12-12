@@ -2,73 +2,62 @@ import { useCallback, useRef, useState } from "react";
 import { api } from "../../api";
 import type { LibraryRoot, Playlist, SavedView, Tag } from "../../types";
 
+type Navigation = {
+  tags: Tag[];
+  playlists: Playlist[];
+  roots: LibraryRoot[];
+  savedViews: SavedView[];
+};
+
 export function useNavigationData() {
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [roots, setRoots] = useState<LibraryRoot[]>([]);
-  const [savedViews, setSavedViews] = useState<SavedView[]>([]);
+  const [data, setData] = useState<Navigation>({
+    tags: [], playlists: [], roots: [], savedViews: []
+  });
   const [navigationReady, setNavigationReady] = useState(false);
-  const loadPromiseRef = useRef<Promise<{
-    tags: Tag[];
-    playlists: Playlist[];
-    roots: LibraryRoot[];
-    savedViews: SavedView[];
-  }> | null>(null);
+  const latest = useRef(data);
+  const cached = useRef(false);
+  const inFlight = useRef<Promise<Navigation> | null>(null);
+  const version = useRef(0);
+
+  const invalidateNavigation = useCallback(() => {
+    version.current++;
+    cached.current = false;
+    inFlight.current = null;
+  }, []);
 
   const loadNavigation = useCallback(async () => {
-    if (loadPromiseRef.current) return loadPromiseRef.current;
-
-    loadPromiseRef.current = (async () => {
+    if (inFlight.current) return inFlight.current;
+    const requestVersion = version.current;
+    inFlight.current = (async () => {
       const results = await Promise.allSettled([
-        api.listTags(),
-        api.listPlaylists(),
-        api.listLibraryRoots(),
-        api.listSavedViews()
+        api.listTags(), api.listPlaylists(), api.listLibraryRoots(), api.listSavedViews()
       ]);
-      const [tagResult, playlistResult, rootResult, savedViewResult] = results;
-      const nextTags = tagResult.status === "fulfilled" && Array.isArray(tagResult.value)
-        ? tagResult.value
-        : tags;
-      const nextPlaylists = playlistResult.status === "fulfilled"
-        && Array.isArray(playlistResult.value)
-        ? playlistResult.value
-        : playlists;
-      const nextRoots = rootResult.status === "fulfilled" && Array.isArray(rootResult.value)
-        ? rootResult.value
-        : roots;
-      const nextSavedViews = savedViewResult.status === "fulfilled"
-        && Array.isArray(savedViewResult.value)
-        ? savedViewResult.value
-        : savedViews;
-      if (tagResult.status === "fulfilled") setTags(nextTags);
-      if (playlistResult.status === "fulfilled") setPlaylists(nextPlaylists);
-      if (rootResult.status === "fulfilled") setRoots(nextRoots);
-      if (savedViewResult.status === "fulfilled") setSavedViews(nextSavedViews);
-
+      if (requestVersion !== version.current) return latest.current;
+      const [tags, playlists, roots, savedViews] = results;
+      const previous = latest.current;
+      const next: Navigation = {
+        tags: tags.status === "fulfilled" ? tags.value : previous.tags,
+        playlists: playlists.status === "fulfilled" ? playlists.value : previous.playlists,
+        roots: roots.status === "fulfilled" ? roots.value : previous.roots,
+        savedViews: savedViews.status === "fulfilled" ? savedViews.value : previous.savedViews
+      };
+      latest.current = next;
+      setData(next);
       const failure = results.find(
         (result): result is PromiseRejectedResult => result.status === "rejected"
       );
+      cached.current = !failure;
       if (failure) throw failure.reason;
       setNavigationReady(true);
-      return {
-        tags: nextTags,
-        playlists: nextPlaylists,
-        roots: nextRoots,
-        savedViews: nextSavedViews
-      };
+      return next;
     })().finally(() => {
-      loadPromiseRef.current = null;
+      if (requestVersion === version.current) inFlight.current = null;
     });
-
-    return loadPromiseRef.current;
+    return inFlight.current;
   }, []);
 
-  return {
-    tags,
-    playlists,
-    roots,
-    savedViews,
-    navigationReady,
-    loadNavigation
-  };
+  const ensureNavigation = useCallback(async () =>
+    cached.current ? latest.current : loadNavigation(), [loadNavigation]);
+
+  return { ...data, navigationReady, loadNavigation, ensureNavigation, invalidateNavigation };
 }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import text
+from sqlalchemy import tuple_
 from sqlmodel import Session, select
 
 from ..models import (
@@ -12,11 +12,10 @@ from ..models import (
     PlaylistItem,
     SavedView,
     Tag,
-    Transcript,
     TranscriptSegment,
 )
 from ..schemas import AgentScope
-from ..search import _build_safe_fts5_query, _escape_like_query
+from ..modules.retrieval.candidates import ranked_candidates
 from .audio_query import build_audio_items_stmt
 from .errors import ServiceError
 from .saved_view_service import audio_query_kwargs, decode_saved_view_query
@@ -133,27 +132,24 @@ def resolve_scope(session: Session, scope: AgentScope) -> ResolvedScope:
     raise ServiceError(400, "Unsupported Agent scope", "agent.scope_invalid")
 
 
-def _matched_fields(row, query: str) -> list[str]:
-    fields = ("title", "author", "description", "tags", "transcript")
-    tokens = [value.casefold() for value in query.split() if value]
-    matched = []
-    for index, field in enumerate(fields, start=6):
-        value = str(row[index] or "").casefold()
-        if tokens and all(token in value for token in tokens):
-            matched.append(field)
-    return matched or ["transcript"]
-
-
-def _context_for_segment(session: Session, transcript_id: int, segment_index: int) -> tuple[str, str]:
-    if transcript_id <= 0:
-        return "", ""
+def _attach_context(session: Session, items: list[dict]) -> None:
+    neighbors = {
+        (item["revision_id"], item["segment_index"] + offset)
+        for item in items if item["segment_id"] and item["revision_id"]
+        for offset in (-1, 1)
+    }
+    if not neighbors:
+        return
+    segment = TranscriptSegment
     rows = session.exec(
-        select(TranscriptSegment)
-        .where(TranscriptSegment.transcript_id == transcript_id)
-        .where(TranscriptSegment.segment_index.in_([segment_index - 1, segment_index + 1]))
-    ).all()
-    by_index = {row.segment_index: row.text for row in rows}
-    return by_index.get(segment_index - 1, ""), by_index.get(segment_index + 1, "")
+        select(segment.transcript_id, segment.segment_index, segment.text)
+        .where(tuple_(segment.transcript_id, segment.segment_index).in_(neighbors))
+    )
+    by_index = {(revision, index): value[:1000] for revision, index, value in rows}
+    for item in items:
+        key, index = item["revision_id"], item["segment_index"]
+        item["context_before"] = by_index.get((key, index - 1), "")
+        item["context_after"] = by_index.get((key, index + 1), "")
 
 
 def search_segments(
@@ -168,90 +164,27 @@ def search_segments(
     if not normalized:
         raise ServiceError(400, "Search query is required", "search.query_required")
     resolved = resolve_scope(session, scope)
-    if not resolved.audio_ids:
-        return {
-            "items": [],
-            "scope": scope_payload(scope),
-            "scope_label": resolved.label,
-            "scope_audio_count": 0,
-            "retrieval_mode": "fts",
-            "fallback_reason": "embedding_not_configured" if mode == "hybrid" else None,
-        }
-
-    fts_query = _build_safe_fts5_query(normalized)
-    rows = []
-    try:
-        if fts_query:
-            rows = session.execute(
-                text(
-                    """
-                    SELECT audio_id, transcript_id, segment_id, segment_index,
-                           start_seconds, end_seconds, title, author, description,
-                           tags, transcript,
-                           bm25(segment_search_index, 0, 0, 0, 0, 0, 0, 8, 5, 3, 6, 1) AS rank
-                    FROM segment_search_index
-                    WHERE segment_search_index MATCH :query
-                    ORDER BY rank
-                    """
-                ),
-                {"query": fts_query},
-            ).fetchall()
-    except Exception:
-        rows = []
-
-    # Phrase/substring fallback is important for CJK tokenization and damaged FTS.
-    if not rows:
-        pattern = f"%{_escape_like_query(normalized)}%"
-        try:
-            rows = session.execute(
-                text(
-                    """
-                    SELECT audio_id, transcript_id, segment_id, segment_index,
-                           start_seconds, end_seconds, title, author, description,
-                           tags, transcript, 0 AS rank
-                    FROM segment_search_index
-                    WHERE title LIKE :pattern ESCAPE '\\'
-                       OR author LIKE :pattern ESCAPE '\\'
-                       OR description LIKE :pattern ESCAPE '\\'
-                       OR tags LIKE :pattern ESCAPE '\\'
-                       OR transcript LIKE :pattern ESCAPE '\\'
-                    """
-                ),
-                {"pattern": pattern},
-            ).fetchall()
-        except Exception:
-            rows = []
-
+    limit = max(1, min(limit, 100))
+    rows = ranked_candidates(session, resolved.audio_ids, normalized, limit)
+    tokens = [part.casefold() for part in normalized.split()]
     items: list[dict] = []
     seen: set[tuple[int, int]] = set()
     for row in rows:
-        audio_id = int(row[0])
-        segment_id = int(row[2] or 0)
-        matched_fields = _matched_fields(row, normalized)
-        result_key = (
-            (audio_id, 0)
-            if any(field != "transcript" for field in matched_fields)
-            else (audio_id, segment_id)
-        )
+        audio_id = int(row["audio_id"])
+        segment_id = int(row["segment_id"] or 0)
+        transcript_id = int(row["transcript_id"] or 0)
+        field_values = {
+            field: str(row[field] or "")
+            for field in ("title", "author", "description", "tags", "transcript")
+        }
+        matched_fields = [
+            field for field, value in field_values.items()
+            if all(token in value.casefold() for token in tokens)
+        ] or ["transcript"]
+        metadata_hit = any(field != "transcript" for field in matched_fields)
+        result_key = (audio_id, 0 if metadata_hit else segment_id)
         if audio_id not in resolved.audio_ids or result_key in seen:
             continue
-        audio = session.get(AudioItem, audio_id)
-        if not audio:
-            continue
-        transcript_id = int(row[1] or 0)
-        if transcript_id:
-            revision = session.get(Transcript, transcript_id)
-            if not revision or not revision.is_current or revision.audio_id != audio_id:
-                continue
-        before, after = _context_for_segment(session, transcript_id, int(row[3] or 0))
-        transcript_text = str(row[10] or "")
-        field_values = {
-            "title": str(row[6] or ""),
-            "author": str(row[7] or ""),
-            "description": str(row[8] or ""),
-            "tags": str(row[9] or ""),
-            "transcript": transcript_text,
-        }
         evidence = " · ".join(
             field_values[field] for field in matched_fields if field_values[field]
         )
@@ -260,23 +193,24 @@ def search_segments(
             {
                 "scope": scope_payload(scope),
                 "audio_id": audio_id,
-                "audio_title": audio.title_user or audio.title_original or audio.file_name,
+                "audio_title": row["audio_title"],
                 "revision_id": transcript_id or None if transcript_evidence else None,
                 "segment_id": segment_id or None if transcript_evidence else None,
-                "segment_index": int(row[3] or 0),
-                "start_seconds": float(row[4] or 0) if transcript_evidence else 0.0,
-                "end_seconds": float(row[5] or 0) if transcript_evidence else 0.0,
+                "segment_index": int(row["segment_index"] or 0),
+                "start_seconds": float(row["start_seconds"] or 0) if transcript_evidence else 0.0,
+                "end_seconds": float(row["end_seconds"] or 0) if transcript_evidence else 0.0,
                 "matched_fields": matched_fields,
                 "text": evidence[:4000],
-                "context_before": before[:1000] if transcript_evidence else "",
-                "context_after": after[:1000] if transcript_evidence else "",
-                "score": float(-row[11]) if row[11] is not None else 0.0,
+                "context_before": "",
+                "context_after": "",
+                "score": float(-row["score"]) if row["score"] is not None else 0.0,
             }
         )
         seen.add(result_key)
-        if len(items) >= max(1, min(limit, 100)):
+        if len(items) >= limit:
             break
 
+    _attach_context(session, items)
     return {
         "items": items,
         "scope": scope_payload(scope),

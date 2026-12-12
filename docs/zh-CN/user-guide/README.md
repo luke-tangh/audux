@@ -11,7 +11,8 @@
    只读 MCP Server。
 3. [数据、备份与安全](data-and-security.md)：了解数据目录、备份恢复、归档、本地 API 和
    隐私边界。
-4. [故障排查](troubleshooting.md)：处理 Token、后端、Provider、搜索索引和任务状态问题。
+4. [修订转写、审批变更与迁移资料库](workflows.md)
+5. [故障排查](troubleshooting.md)：处理 Token、后端、Provider、搜索索引和任务状态问题。
 
 涉及稳定格式、Provider/MCP 公共契约或版本回滚时，以
 [v2 稳定性与兼容性契约](../reference/compatibility.md)为准。

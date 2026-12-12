@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from ..logger import get_logger
 from ..models import AudioItem, AudioTag, Playlist, PlaylistItem, Tag, now_iso
-from ..search import rebuild_audio_search_index
+from ..modules.retrieval.indexes import stage_index_refresh
 from .errors import ServiceError
 
 
@@ -219,8 +219,7 @@ def batch_organize_audio(session: Session, payload: dict) -> dict:
 
         if action in {"add_tags", "remove_tags"}:
             session.flush()
-            for audio_id in changed_audio_ids:
-                rebuild_audio_search_index(session, audio_id, commit=False)
+            stage_index_refresh(session, changed_audio_ids)
 
         session.commit()
     except Exception:

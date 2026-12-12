@@ -10,13 +10,13 @@ cd backend
 uv run --locked python evals/v0_7/run_retrieval_eval.py
 ```
 
-脚本在一次性临时 home 中创建当前 schema，记录 Recall@5、首个结果延迟、可验证引用覆盖率、
+脚本在一次性临时数据目录中创建当前 schema，记录 Recall@5、首个结果延迟、可验证引用覆盖率、
 无证据回答率与范围泄漏数。当前基线选择 SQLite FTS5；embedding 尚未选型，调用方请求
 hybrid 时必须明确收到 `embedding_not_configured` 并继续使用 FTS，不影响搜索和 Transcript
 浏览。
 
-LLM 输出质量与 Provider/模型相关，因此固定基线只评估后端可确定的召回、scope 和 citation
-前置条件；工具调用、取消、revision 失效和 Prompt Injection 边界由自动化测试覆盖。
+正例按音频和片段位置检查命中。无证据样例通过实际 Agent 执行流程，使用离线模拟模型尝试输出虚构回答，
+统计返回虚构内容或引用的比例。该指标衡量后端证据校验，不代表真实模型的回答质量。
 
 1 万条音频规模演练：
 

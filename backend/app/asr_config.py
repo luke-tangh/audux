@@ -64,7 +64,7 @@ def _setting_truthy(value: object) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _finite_float(value: object, key: str) -> float:
+def _finite_float(value: str | float, key: str) -> float:
     try:
         result = float(value)
     except Exception as e:

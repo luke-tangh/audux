@@ -1,0 +1,54 @@
+name: Record Lite release evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      unsigned_run:
+        description: Unsigned manual build run ID on this main commit
+        required: true
+        type: string
+      signed_run:
+        description: Signed manual build run ID on this main commit
+        required: true
+        type: string
+      linux:
+        description: Linux x64 — Lite minutes,MCP minutes,peak MiB,orphan processes,failed tasks
+        required: true
+        type: string
+      windows:
+        description: Windows x64 — Lite minutes,MCP minutes,peak MiB,orphan processes,failed tasks
+        required: true
+        type: string
+      macos:
+        description: macOS arm64 — Lite minutes,MCP minutes,peak MiB,orphan processes,failed tasks
+        required: true
+        type: string
+      checklist_passed:
+        description: All three targets passed the release checklist including smoke tests and recovery
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  record:
+    name: Validate Lite release evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check both rehearsal runs and record platform measurements
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNSIGNED_RUN: ${{ inputs.unsigned_run }}
+          SIGNED_RUN: ${{ inputs.signed_run }}
+          LINUX_RESULTS: ${{ inputs.linux }}
+          WINDOWS_RESULTS: ${{ inputs.windows }}
+          MACOS_RESULTS: ${{ inputs.macos }}
+          CHECKLIST_PASSED: ${{ inputs.checklist_passed }}
+        run: python3 backend/release_evidence.py record

@@ -11,10 +11,11 @@ from .asr_config import ASR_PROVIDER_EXTERNAL, get_external_asr_api_key, resolve
 from .local_security import ensure_asr_endpoint_allowed, ensure_llm_endpoint_allowed
 from .logger import get_logger
 from .models import AITask, AudioItem, Transcript, TranscriptSegment, now_iso
-from .search import rebuild_audio_search_index
+from .modules.retrieval.indexes import stage_index_refresh
 from .settings_reader import get_setting, get_setting_float, get_setting_int
 from .task_heartbeat import run_with_task_heartbeat as _run_with_task_heartbeat
-from .task_repository import TaskCanceled, TaskSnapshot, _is_task_canceled_by_id, is_task_canceled
+from .task_repository import TaskCanceled, TaskSnapshot, _is_task_canceled_by_id, is_task_canceled, complete_task
+from .modules.transcript.admission import checked_media_path
 from .services.errors import ServiceError
 from .services.external_asr_service import ExternalAsrCanceled, transcribe_external_audio_chunked
 from .services.transcript_format_service import format_transcription_result
@@ -37,7 +38,7 @@ async def handle_transcribe_task(task: TaskSnapshot):
         if not audio:
             raise ValueError("Audio not found")
 
-        file_path = audio.file_path
+        file_path = str(checked_media_path(session, audio))
 
         asr_config = resolve_asr_task_config(task.input_payload)
         external_api_key = ""
@@ -122,7 +123,7 @@ async def handle_transcribe_task(task: TaskSnapshot):
         if not audio:
             raise ValueError("Audio not found")
 
-        create_transcript_revision(
+        revision = create_transcript_revision(
             session,
             audio,
             language=result.get("language"),
@@ -135,6 +136,7 @@ async def handle_transcribe_task(task: TaskSnapshot):
             quality_metrics=result.get("quality_metrics"),
             segments=result.get("segments", []),
         )
+        complete_task(session, task_id, {"revision_id": revision.id})
         session.commit()
 
 
@@ -374,20 +376,13 @@ async def handle_analyze_task(task: TaskSnapshot):
         audio.updated_at = now_iso()
         session.add(audio)
 
-        task_row = session.get(AITask, task_id)
-        if task_row:
-            task_row.output_payload = json.dumps(
-                {
-                    "description": description,
-                    "tags": normalized_tags,
-                    "language": language,
-                    "raw_content": content,
-                },
-                ensure_ascii=False,
-            )
-            task_row.updated_at = now_iso()
-            session.add(task_row)
+        complete_task(session, task_id, {
+            "description": description,
+            "tags": normalized_tags,
+            "language": language,
+            "raw_content": content,
+        })
 
         session.flush()
-        rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, audio_id)
         session.commit()

@@ -20,6 +20,7 @@ from ..response_schemas import (
     AISuggestionsResponse,
     AudioDetailResponse,
     AudioItemResponse,
+    AudioTaskStatusResponse,
     BatchOrganizationResponse,
     BatchTaskResponse,
     OkResponse,
@@ -78,6 +79,11 @@ def list_audio_items(
         limit=limit,
         offset=offset,
     )
+
+
+@router.post("/audio-items/batch/task-status", response_model=list[AudioTaskStatusResponse])
+def batch_task_status(payload: BatchAudioRequest, session: Session = Depends(get_session)):
+    return audio_task_service.task_statuses(session, payload.audio_ids)
 
 
 @router.post("/audio-items/batch/transcribe", response_model=BatchTaskResponse)

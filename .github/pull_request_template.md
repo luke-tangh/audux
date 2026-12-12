@@ -4,7 +4,8 @@
 
 ## Verification
 
-<!-- List commands and platforms tested. Identify skipped checks and remaining risks. -->
+<!-- List commands, platforms, skipped checks and risks. Mention API type regeneration and
+     bilingual documentation updates where relevant. Use synthetic data and omit secrets. -->
 
 ## Compatibility and recovery
 

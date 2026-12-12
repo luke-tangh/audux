@@ -7,6 +7,9 @@
 > v0.x versions are retained as internal beta history. The
 > [compatibility contract](../reference/compatibility.md) defines the public v2 boundary.
 
+The diagrams below describe the intended architecture. Lite 2.0 uses FTS5. The embedding
+component and hybrid ranking are v2.1 proposals.
+
 ## Current assessment
 
 The internal v0.5-v0.9 stages converged into the first public stable release, v1.0.0. Every later
@@ -200,8 +203,8 @@ revision change > restore drill.
 
 - Unified segment FTS with field provenance, scope, audio, revision, segment, timestamps, context,
   and score across library search, agents, views, playlists, and future MCP.
-- Optional hybrid retrieval designed only after an FTS baseline, with exact metadata hits protected
-  from semantic drowning and embeddings treated as cancellable/rebuildable derived data.
+- Hybrid ranking was deferred to v2.1. Explicit `hybrid` requests return FTS results with
+  `embedding_not_configured`.
 - Persistent sessions, runs, steps, calls, and citations on a separately limited agent queue.
 - Read-only tools for scoped search, audio/transcript, tags/playlists, issues, and statistics.
 - UI scope selection, citation seek, source/summary/uncertainty distinction, cancellation, rename,
@@ -236,7 +239,7 @@ data, and explicit disclosure of remote scope and character counts.
   transcription use exact before/after plans, frozen targets, per-item results, and transactions.
 - Read-only MCP reuses the Tool Registry for list/search/get/statistics and exposes no secrets,
   paths, logs, or unauthorized scope.
-- Versioned archives cover accepted library content and necessary audit without credentials; dry-run
+- Versioned archives cover accepted library content and necessary audit without credential settings. A dry-run
   reports schema, missing media, conflicts, and merge policy before a transaction.
 - Diagnostics contain only redacted settings, versions, task/agent summaries, and integrity.
 - Resource queues, long-running/suspend/port/provider tests, target-OS packaging, and independent

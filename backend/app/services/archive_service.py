@@ -57,7 +57,8 @@ from ..version import APP_VERSION
 from ..worker_supervisor import worker_state_snapshot
 from .download_utils import attachment_headers
 from .errors import ServiceError
-from ..search import rebuild_audio_search_index
+from .task_state import BUSY_AUDIO_TASK_STATUSES
+from ..modules.retrieval.indexes import stage_index_refresh
 
 
 ARCHIVE_FORMAT = "audux-archive"
@@ -129,6 +130,19 @@ def _relative_locator(audio: AudioItem, roots: dict[int, LibraryRoot]) -> tuple[
     return audio.file_name, int(root.id) if root and root.id is not None else None
 
 
+def _normalize_portable_task_statuses(tables: dict[str, list[dict[str, Any]]]) -> None:
+    # Task rows are never portable. Recover availability from archived results.
+    completed = {
+        row["audio_id"] for row in tables["transcripts"]
+        if row["is_current"] and row["status"] == "done"
+    }
+    for audio in tables["audio_items"]:
+        if audio["transcript_status"] in BUSY_AUDIO_TASK_STATUSES:
+            audio["transcript_status"] = "done" if audio["id"] in completed else "none"
+        if audio["ai_status"] in BUSY_AUDIO_TASK_STATUSES:
+            audio["ai_status"] = "done" if audio["description_ai"] else "none"
+
+
 def _export_payload(session: Session) -> dict[str, Any]:
     roots = {int(row.id): row for row in session.exec(select(LibraryRoot).order_by(LibraryRoot.id)).all() if row.id is not None}
     audio_rows = session.exec(select(AudioItem).order_by(AudioItem.id)).all()
@@ -154,7 +168,18 @@ def _export_payload(session: Session) -> dict[str, Any]:
                 value["output_json"] = None
             values.append(value)
         tables[model.__tablename__] = values
+    _normalize_portable_task_statuses(tables)
     return {"tables": tables}
+
+
+def _check_archive_size(size: int) -> None:
+    if size > MAX_ARCHIVE_BYTES:
+        raise ServiceError(
+            413,
+            "The ZIP and its expanded contents must each fit within 64 MiB. "
+            "Use a database snapshot for larger libraries.",
+            "archive.too_large",
+        )
 
 
 def create_archive(session: Session) -> dict[str, Any]:
@@ -171,14 +196,19 @@ def create_archive(session: Session) -> dict[str, Any]:
         "audio_files_included": False,
         "counts": {name: len(rows) for name, rows in payload["tables"].items()},
     }
+    manifest_bytes = _json_bytes(manifest)
+    _check_archive_size(len(manifest_bytes) + len(data))
+    # Apply the same schema and relationship checks before publishing the ZIP.
+    _validate_archive_payload(manifest, payload)
     archive_id = f"audux-{utc_now_iso().replace(':', '').replace('-', '').replace('.', '')}-{uuid.uuid4().hex[:8]}"
     ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
     destination = _safe_path(ARCHIVES_DIR, archive_id, ".audux.zip")
     temporary = destination.with_suffix(destination.suffix + ".tmp")
     try:
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("manifest.json", _json_bytes(manifest))
+            archive.writestr("manifest.json", manifest_bytes)
             archive.writestr("data.json", data)
+        _check_archive_size(temporary.stat().st_size)
         temporary.replace(destination)
         try:
             destination.chmod(0o600)
@@ -198,15 +228,12 @@ def archive_response(archive_id: str):
 
 
 def _read_archive(data: bytes) -> tuple[dict[str, Any], dict[str, Any]]:
-    if len(data) > MAX_ARCHIVE_BYTES:
-        raise ServiceError(413, "Archive is too large", "archive.too_large")
+    _check_archive_size(len(data))
     try:
         with zipfile.ZipFile(io.BytesIO(data), "r") as archive:
-            names = set(archive.namelist())
-            if names != {"manifest.json", "data.json"}:
+            if sorted(archive.namelist()) != ["data.json", "manifest.json"]:
                 raise ValueError("unexpected archive members")
-            if sum(info.file_size for info in archive.infolist()) > MAX_ARCHIVE_BYTES:
-                raise ValueError("expanded archive is too large")
+            _check_archive_size(sum(info.file_size for info in archive.infolist()))
             manifest_bytes = archive.read("manifest.json")
             payload_bytes = archive.read("data.json")
         manifest = json.loads(manifest_bytes)
@@ -344,6 +371,7 @@ def _normalized_import_tables(
                     )
             normalized_rows.append(validated_value)
         normalized[table] = normalized_rows
+    _normalize_portable_task_statuses(normalized)
     return normalized
 
 
@@ -415,8 +443,7 @@ def execute_import(session: Session, archive_id: str, fingerprint: str) -> dict[
     try:
         normalized = _normalized_import_tables(tables, archive_id)
         _insert_normalized_tables(session, normalized)
-        for audio_id in session.exec(select(AudioItem.id)).all():
-            rebuild_audio_search_index(session, int(audio_id), commit=False)
+        stage_index_refresh(session, session.exec(select(AudioItem.id)).all())
         session.commit()
     except Exception:
         session.rollback()

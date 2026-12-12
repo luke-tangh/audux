@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,8 @@ from sqlmodel import SQLModel, Session, create_engine, select
 from app import agent_tasks, db
 from app.mcp_server import AuduxMcpServer
 from app.models import (
+    AITask,
+    Transcript,
     AgentConversation,
     AgentMessage,
     AgentOperationAuditEvent,
@@ -88,6 +92,44 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             with pytest.raises(ServiceError) as replayed:
                 agent_operation_service.approve_and_execute(session, plan["id"], plan["fingerprint"])
             assert replayed.value.code == "agent.operation_approval_replayed"
+
+    @pytest.mark.parametrize("second", ["approve", "reject"])
+    def test_concurrent_plan_decisions_are_exclusive(self, second):
+        root = self.add_library_root(self.root_path / "library")
+        audio = self.add_audio(self.root_path / "library" / "one.mp3", root_id=root.id)
+        with Session(self.engine) as session:
+            playlist = Playlist(name="Review")
+            session.add(playlist)
+            run = self._run(session, [audio.id])
+            plan = agent_operation_service.create_plan_from_proposals(session, run.id, [{
+                "tool_name": "add_to_playlist",
+                "arguments": {"audio_ids": [audio.id], "playlist_id": playlist.id},
+            }])
+
+        barrier = Barrier(2)
+
+        def decide(action):
+            with Session(self.engine) as session:
+                cached = session.get(AgentOperationPlan, plan["id"])
+                assert cached.status == "awaiting_approval"
+                barrier.wait(timeout=5)
+                try:
+                    if action == "reject":
+                        return agent_operation_service.reject_plan(session, plan["id"])["status"]
+                    return agent_operation_service.approve_and_execute(
+                        session, plan["id"], plan["fingerprint"]
+                    )["status"]
+                except ServiceError as error:
+                    assert error.status_code == 409
+                    return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(decide, ["approve", second]))
+        assert results.count("conflict") == 1
+        with Session(self.engine) as session:
+            events = session.exec(select(AgentOperationAuditEvent.event_type).order_by(AgentOperationAuditEvent.id)).all()
+            assert events == (["proposed", "approved", "executed"] if "done" in results else ["proposed", "rejected"])
+            assert len(session.exec(select(PlaylistItem)).all()) == int("done" in results)
 
     def test_operation_plan_rejects_scope_expansion_and_stale_before_value(self):
         root = self.add_library_root(self.root_path / "library")
@@ -353,7 +395,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         assert completed.stderr == ""
         assert not (tmp_path / "mcp-data" / "local_api_token").exists()
 
-    def test_archive_dry_run_import_and_diagnostic_are_credential_free(
+    def test_portable_archive_keeps_free_text_and_omits_credential_settings(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
@@ -368,10 +410,20 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         self.add_setting("llm.model_name", "safe-model")
 
         with Session(self.engine) as session:
+            note = "Private note mentioning /example/private/recordings"
+            session.add(Transcript(audio_id=audio.id, full_text=note))
+            session.commit()
             archive = archive_service.create_archive(session)
             path = archive_dir / archive["file_name"]
             raw = path.read_bytes()
-            assert b"must-not-leak" not in raw
+            with zipfile.ZipFile(path) as bundle:
+                data = bundle.read("data.json")
+                assert b"must-not-leak" not in data + bundle.read("manifest.json")
+                assert note.encode() in data
+                tables = json.loads(data)["tables"]
+                assert "settings" not in tables
+                assert "path" not in tables["library_roots"][0]
+                assert "file_path" not in tables["audio_items"][0]
             report = archive_service.import_dry_run(session, raw)
             assert report["can_import"] is False
             assert report["missing_audio"] == 1
@@ -381,6 +433,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             with zipfile.ZipFile(diagnostic_path) as bundle:
                 content = bundle.read("diagnostic.json")
             assert b"must-not-leak" not in content
+            assert note.encode() not in content
             assert str(self.root_path).encode() not in content
             assert b'"transcripts_included":false' in content
 
@@ -416,6 +469,32 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
                 assert str(self.root_path) not in imported.file_path
         finally:
             empty_engine.dispose()
+
+    def test_archive_limits_match_on_export_and_import(self, monkeypatch):
+        directory = self.root_path / "portable"
+        monkeypatch.setattr(archive_service, "ARCHIVES_DIR", directory)
+        audio = self.add_audio(self.root_path / "long.mp3", root_id=None)
+        with Session(self.engine) as session:
+            session.add(Transcript(audio_id=audio.id, full_text="a" * 100_000))
+            session.commit()
+            original = archive_service.create_archive(session)
+            path = directory / original["file_name"]
+            with zipfile.ZipFile(path) as bundle:
+                expanded = sum(info.file_size for info in bundle.infolist())
+            assert path.stat().st_size < expanded
+
+            monkeypatch.setattr(archive_service, "MAX_ARCHIVE_BYTES", expanded - 1)
+            with pytest.raises(ServiceError) as exported:
+                archive_service.create_archive(session)
+            with pytest.raises(ServiceError) as imported:
+                archive_service.import_dry_run(session, path.read_bytes())
+            assert exported.value.code == imported.value.code == "archive.too_large"
+            assert exported.value.status_code == imported.value.status_code == 413
+            assert list(directory.iterdir()) == [path]
+
+            monkeypatch.setattr(archive_service, "MAX_ARCHIVE_BYTES", expanded)
+            archive_service._read_archive(path.read_bytes())
+            assert archive_service.create_archive(session)["size_bytes"] <= expanded
 
     def test_archive_dry_run_rejects_invalid_table_rows(
         self,
@@ -463,3 +542,56 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         )
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "archive.invalid"
+
+    def test_failed_agent_transcription_rolls_back_the_whole_plan(self):
+        self.add_setting("asr.provider", "external")
+        self.add_setting("asr.external.endpoint", "http://127.0.0.1:9999/v1")
+        self.add_setting("asr.external.model_name", "fixture")
+        audio = self.add_audio(self.root_path / "detached.mp3", root_id=None)
+        with Session(self.engine) as session:
+            run = self._run(session, [audio.id])
+            plan = agent_operation_service.create_plan_from_proposals(session, run.id, [
+                {"tool_name": "update_metadata", "arguments": {"audio_id": audio.id, "title_user": "New"}},
+                {"tool_name": "queue_transcription", "arguments": {"audio_ids": [audio.id]}},
+            ])
+            with pytest.raises(ServiceError) as failed:
+                agent_operation_service.approve_and_execute(session, plan["id"], plan["fingerprint"])
+            assert failed.value.code == "audio.outside_library"
+            assert session.get(AudioItem, audio.id).title_user is None
+            assert session.exec(select(AITask)).all() == []
+            assert session.get(AgentOperationPlan, plan["id"]).status == "failed"
+
+    def test_archive_recovers_only_results_without_transferring_active_tasks(self, monkeypatch):
+        monkeypatch.setattr(archive_service, "ARCHIVES_DIR", self.root_path / "archives")
+        monkeypatch.setattr(archive_service, "IMPORTS_DIR", self.root_path / "imports")
+        first, repeat = [
+            self.add_audio(self.root_path / name, root_id=None, transcript_status="running", ai_status="pending")
+            for name in ["first.mp3", "repeat.mp3"]
+        ]
+        with Session(self.engine) as session:
+            session.add(Transcript(audio_id=repeat.id, full_text="prior result"))
+            session.get(AudioItem, repeat.id).description_ai = "prior analysis"
+            for audio in [first, repeat]:
+                session.add(AITask(audio_id=audio.id, task_type="transcribe", status="running"))
+                session.add(AITask(audio_id=audio.id, task_type="analyze", status="pending"))
+            session.commit()
+            portable = archive_service._export_payload(session)["tables"]
+            assert [audio["transcript_status"] for audio in portable["audio_items"]] == ["none", "done"]
+            assert session.get(AudioItem, first.id).transcript_status == "running"
+            # Older archives still contain busy statuses without their tasks.
+            for row in portable["audio_items"]:
+                row.update(transcript_status="running", ai_status="pending")
+            monkeypatch.setattr(archive_service, "_export_payload", lambda _: {"tables": portable})
+            report = archive_service.create_archive(session)
+            data = (archive_service.ARCHIVES_DIR / report["file_name"]).read_bytes()
+        target = create_engine("sqlite:///:memory:")
+        SQLModel.metadata.create_all(target)
+        db.create_current_schema_objects(target)
+        with Session(target) as session:
+            preview = archive_service.import_dry_run(session, data)
+            archive_service.execute_import(session, preview["archive_id"], preview["fingerprint"])
+            assert session.exec(select(AITask)).all() == []
+            for audio, status in [(first, "none"), (repeat, "done")]:
+                result = session.get(AudioItem, audio.id)
+                assert result.transcript_status == result.ai_status == status
+        target.dispose()

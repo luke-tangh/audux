@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app.modules.retrieval import indexes
 from app.models import AudioItem, LibraryRoot, ScanTask, Tag
 from app import task_heartbeat
 from app.models import AITask
@@ -31,8 +32,24 @@ class TestAtomicDerivedState(ApiIntegrationTest):
     def _fail_index(*args, **kwargs):
         raise RuntimeError("injected FTS failure")
 
+    def test_index_work_is_coalesced_and_discarded_on_rollback(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(indexes, "refresh_indexes", lambda _, ids: calls.append(set(ids)))
+        with Session(self.engine) as session:
+            indexes.stage_index_refresh(session, 1)
+            indexes.stage_index_refresh(session, [1, 2])
+            with pytest.raises(ValueError):
+                with session.begin_nested():
+                    indexes.stage_index_refresh(session, 3)
+                    raise ValueError("abort savepoint")
+            session.commit()
+            indexes.stage_index_refresh(session, 4)
+            session.rollback()
+            session.commit()
+        assert calls == [{1, 2}]
+
     def test_audio_update_rolls_back_when_fts_update_fails(self, monkeypatch):
-        monkeypatch.setattr(audio_service, "rebuild_audio_search_index", self._fail_index)
+        monkeypatch.setattr(indexes, "refresh_indexes", self._fail_index)
 
         with pytest.raises(RuntimeError, match="injected FTS failure"):
             with Session(self.engine) as session:
@@ -50,7 +67,7 @@ class TestAtomicDerivedState(ApiIntegrationTest):
             [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["before"])
             tag_id = int(tag.id)
 
-        monkeypatch.setattr(tag_service, "rebuild_audio_search_index", self._fail_index)
+        monkeypatch.setattr(indexes, "refresh_indexes", self._fail_index)
         with pytest.raises(RuntimeError, match="injected FTS failure"):
             with Session(self.engine) as session:
                 tag_service.update_tag(session, tag_id, "after")
@@ -63,7 +80,7 @@ class TestAtomicDerivedState(ApiIntegrationTest):
             [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["kept"])
             tag_id = int(tag.id)
 
-        monkeypatch.setattr(tag_service, "rebuild_audio_search_index", self._fail_index)
+        monkeypatch.setattr(indexes, "refresh_indexes", self._fail_index)
         with pytest.raises(RuntimeError, match="injected FTS failure"):
             with Session(self.engine) as session:
                 tag_service.remove_audio_tag(session, int(self.audio.id), tag_id)

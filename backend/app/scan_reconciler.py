@@ -11,7 +11,7 @@ from .media_probe import (
     safe_calculate_file_hash,
 )
 from .models import AudioItem, now_iso
-from .search import rebuild_audio_search_index
+from .modules.retrieval.indexes import stage_index_refresh
 from .time_utils import utc_timestamp_iso
 from .services.media_paths import delete_managed_cover_file
 
@@ -81,7 +81,7 @@ def _commit_audio_with_search_index(session: Session, item: AudioItem) -> None:
     session.add(item)
     try:
         session.flush()
-        rebuild_audio_search_index(session, int(item.id), commit=False)
+        stage_index_refresh(session, int(item.id))
         session.commit()
         session.refresh(item)
     except Exception:

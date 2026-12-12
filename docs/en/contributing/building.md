@@ -70,22 +70,23 @@ GitHub Release matching the application version; development mirrors may use
 The client accepts `whisper-components.json` and its same-path `.sig` only after embedded Ed25519
 public-key validation, then checks the ZIP and executable sizes and SHA-256 values.
 
-Generate a dedicated manifest signing key before the first public release:
+Reuse the existing signing key. Only for first provisioning, use a secure machine and a
+new private directory outside the checkout. The following POSIX commands create a unique directory.
 
 ```bash
-openssl genpkey -algorithm Ed25519 -out audux-whisper-manifest-private.pem
-openssl pkey -in audux-whisper-manifest-private.pem \
-  -pubout -out audux-whisper-manifest-public.pem
+umask 077
+key_dir="$(mktemp -d "$HOME/.audux-signing.XXXXXXXX")" &&
+openssl genpkey -algorithm Ed25519 -out "$key_dir/audux-whisper-manifest-private.pem" &&
+openssl pkey -in "$key_dir/audux-whisper-manifest-private.pem" -pubout \
+  -out "$key_dir/audux-whisper-manifest-public.pem"
 ```
 
-Store the complete PEM contents as `release` Environment secrets:
-
-- `AUDUX_WHISPER_MANIFEST_PRIVATE_KEY`
-- `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`
-
-A public tag build fails without the public key; publishing fails without the private key or a
-valid signature. Never commit the private key. The public key is embedded in Lite. Rotation requires a compatibility release that trusts both old and new keys before
-the old trust root is removed.
+Store the complete PEM files separately in the `release` environment as
+`AUDUX_WHISPER_MANIFEST_PRIVATE_KEY` and `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`.
+Keep the private key in secure storage. Never put it in a checkout, log, PR or artifact.
+Ignore patterns and the CI index scan are secondary safeguards. Give verifiers a trusted public
+key separately from the candidate. Only signing needs the private key. Lite embeds the public
+key. Rotation requires a compatibility release trusting both keys before removing the old one.
 
 ## Release workflow
 
@@ -94,22 +95,18 @@ Windows x64 and macOS Apple Silicon packages on their respective runners. Each Z
 one executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Lite includes Python and npm notices.
 The optional companion includes Python notices.
 
-1. Select a branch for manual runs. With `signed_preflight=false`, `main` and topic branches
-   use the keyless `internal-build` environment. Each platform stages its Lite ZIP, Whisper
-   ZIP and internal Whisper descriptor.
-2. A manual run from `main` with `signed_preflight=true` uses the `release` environment.
-   Both signed preflight and publication require nonempty English and Simplified Chinese
-   release notes for the current version before building.
-   It signs and verifies the Whisper manifest, assembles and attests the nine files listed
-   in the [release checklist](release-checklist.md), and retains a candidate without publishing.
-3. A stable `v2.<minor>.<patch>` tag must match `VERSION`, point to a commit on the history of
-   `main` and have release notes in both languages. The workflow downloads the draft assets
-   again and verifies their exact names and SHA-256 checksums before publication.
+1. Unsigned topic builds are for development. After Squash, run the workflow twice on the
+   **same main SHA**, first with `signed_preflight=false` (`internal-build`), then with
+   `signed_preflight=true` (`release`). Both stop before publication. Signed builds require
+   both release notes and keys. They sign the Whisper manifest, assemble and attest nine files,
+   verify the signature and provenance, and retain the candidate for 14 days.
+2. Follow the [release checklist](release-checklist.md) and run **Record Lite release evidence**
+   on that same `main` commit with both run IDs and the three sets of measurements.
+3. The tag ruleset restricts creation, updates and deletion of `v1.*.*` and `v2.*.*` to the
+   designated bypass account. The `release` environment permits only `main` and `v2.*.*` and
+   has no required reviewer. Only stable v2 tags matching `VERSION` on the history of `main`
+   can publish. The workflow checks the recorded evidence before signing and compares the
+   downloaded draft with the verified checksums before publication.
 
-The release workflow and the `release` environment match tags with `v2.*.*`. The tag ruleset
-restricts creation, updates and deletion of `refs/tags/v2.*.*`. Only those tags and the
-`main` branch can use the signing environment.
-
-The Ed25519 signature covers the Whisper manifest. Users verify the main Lite ZIP with
-`SHA256SUMS` and replace the executable manually. Windows and macOS builds may display a
-publisher warning.
+Ed25519 covers the Whisper manifest. Lite users verify their ZIP with `SHA256SUMS` and replace
+the executable manually. Windows and macOS may display a publisher warning.

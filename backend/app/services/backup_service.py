@@ -565,6 +565,7 @@ def schedule_database_restore(session: Session, snapshot_id: str) -> dict[str, A
         backup = preflight["backup"]
         request = {
             "schema_version": 1,
+            "phase": "pending",
             "snapshot_id": snapshot_id,
             "snapshot_sha256": backup["sha256"],
             "safety_snapshot_id": safety["id"],
@@ -600,6 +601,8 @@ def cancel_pending_database_restore() -> dict[str, Any]:
 
 def get_database_restore_status() -> dict[str, Any]:
     pending = _pending_request()
+    if pending:
+        pending.pop("restore_error", None)
     try:
         last_result = _read_json(RESTORE_RESULT_PATH)
     except RuntimeError:
@@ -651,6 +654,43 @@ def _record_restore_result(
     )
 
 
+def _save_restore_phase(request: dict[str, Any], phase: str) -> None:
+    _atomic_write_json(PENDING_RESTORE_PATH, {**request, "phase": phase})
+    request["phase"] = phase
+
+
+def _validate_restore_source(path: Path, expected_hash: str | None) -> None:
+    error = _integrity_error(path)
+    if error:
+        raise RuntimeError(f"Restore backup validation failed: {error}")
+    if not expected_hash or _sha256(path) != expected_hash:
+        raise RuntimeError("Restore backup changed after preflight")
+    error = _compatibility_error(*_schema_state(path))
+    if error:
+        raise RuntimeError(error)
+
+
+def _restore_target(request: dict[str, Any], safety_path: Path) -> Path:
+    snapshot_path = _snapshot_path(str(request.get("snapshot_id") or ""))
+    if snapshot_path == safety_path:
+        raise RuntimeError("Restore requires a separate safety copy")
+    _validate_restore_source(snapshot_path, request.get("snapshot_sha256"))
+    return snapshot_path
+
+
+def _rollback_restore(request: dict[str, Any], safety_path: Path) -> None:
+    try:
+        _validate_restore_source(safety_path, request["safety_sha256"])
+        _replace_database_from_snapshot(safety_path)
+        db.create_db_and_tables()
+    except Exception as error:
+        _record_restore_result(status="rollback_failed", request=request, error=str(error))
+        # Keep the request and the immutable recovery copy for another startup.
+        raise RuntimeError("Database restore and automatic rollback both failed") from error
+    _record_restore_result(status="rolled_back", request=request, error=request.get("restore_error"))
+    PENDING_RESTORE_PATH.unlink(missing_ok=True)
+
+
 def initialize_database_with_pending_restore() -> None:
     """Apply a scheduled restore before normal connections and roll back on failure."""
     try:
@@ -670,66 +710,58 @@ def initialize_database_with_pending_restore() -> None:
     # live library or consume the request before the matching build can open it.
     db.require_compatible_database(db.DB_PATH)
 
+    # Older v1 requests recorded only the refresh timestamp before switching.
+    # Never copy a possibly restored live database over that recovery point.
+    phase = request.get("phase", "prepared" if request.get("safety_refreshed_at") else "pending")
     try:
-        if request.get("schema_version") != 1:
-            raise RuntimeError("Unsupported pending restore request version")
-        snapshot_id = str(request.get("snapshot_id") or "")
-        safety_snapshot_id = str(request.get("safety_snapshot_id") or "")
-        snapshot_path = _snapshot_path(snapshot_id)
-        safety_path = _snapshot_path(safety_snapshot_id)
-        integrity_error = _integrity_error(snapshot_path)
-        if integrity_error:
-            raise RuntimeError(f"Restore backup validation failed: {integrity_error}")
-        if _sha256(snapshot_path) != request.get("snapshot_sha256"):
-            raise RuntimeError("Restore backup changed after preflight")
-        version, schema_error = _schema_state(snapshot_path)
-        compatibility_error = _compatibility_error(version, schema_error)
-        if compatibility_error:
-            raise RuntimeError(compatibility_error)
-
-        # Browser-lite may remain open after scheduling. Refresh the safety
-        # snapshot at the actual switch point so later committed edits can still
-        # be recovered if target initialization fails.
-        db._verified_sqlite_backup(db.DB_PATH, safety_path)
-        _, safety_record = _validated_snapshot(safety_snapshot_id)
-        if safety_record["integrity_status"] != "valid":
-            raise RuntimeError("Restore safety snapshot is invalid")
-        request["safety_refreshed_at"] = utc_now_iso()
-        _atomic_write_json(PENDING_RESTORE_PATH, request)
-        _replace_database_from_snapshot(snapshot_path)
+        if request.get("schema_version") != 1 or phase not in {
+            "pending", "prepared", "switched", "rollback",
+        }:
+            raise RuntimeError("Unsupported pending restore request")
+        safety_path = _snapshot_path(str(request.get("safety_snapshot_id") or ""))
+        if phase == "pending":
+            snapshot_path = _restore_target(request, safety_path)
+            # Include edits committed between scheduling and the actual restart.
+            db._verified_sqlite_backup(db.DB_PATH, safety_path)
+            _, safety = _validated_snapshot(safety_path.name)
+            if not safety["restore_compatible"]:
+                raise RuntimeError("Restore safety snapshot is invalid")
+            request["safety_sha256"] = safety["sha256"]
+            request["safety_refreshed_at"] = utc_now_iso()
+            _save_restore_phase(request, "prepared")
+        else:
+            if "phase" not in request:
+                request["safety_sha256"] = _read_manifest(safety_path).get("sha256")
+            _validate_restore_source(safety_path, request.get("safety_sha256"))
     except Exception as error:
-        # Validation and staging failures occur before replacing the live database.
+        if phase != "pending":
+            # If the switch may already have happened, preserve both copies.
+            raise RuntimeError("Cannot resume database restore safely") from error
         logger.exception("Database restore request failed before database replacement")
         _record_restore_result(status="failed", request=request, error=str(error))
         PENDING_RESTORE_PATH.unlink(missing_ok=True)
         db.create_db_and_tables()
         return
 
+    if phase == "rollback":
+        _rollback_restore(request, safety_path)
+        return
     try:
+        if phase == "prepared":
+            # The previous process may have stopped on either side of replace().
+            # Check the target again and fall back to the verified recovery copy.
+            snapshot_path = _restore_target(request, safety_path)
+        if phase != "switched":
+            _replace_database_from_snapshot(snapshot_path)
+            _save_restore_phase(request, "switched")
         db.create_db_and_tables()
-    except Exception as restore_error:
-        logger.exception("Restored database could not be initialized; rolling back")
-        try:
-            _replace_database_from_snapshot(safety_path)
-            db.create_db_and_tables()
-        except Exception as rollback_error:
-            _record_restore_result(
-                status="rollback_failed",
-                request=request,
-                error=f"restore: {restore_error}; rollback: {rollback_error}",
-            )
-            PENDING_RESTORE_PATH.unlink(missing_ok=True)
-            raise RuntimeError(
-                "Database restore and automatic rollback both failed"
-            ) from rollback_error
-        _record_restore_result(
-            status="rolled_back",
-            request=request,
-            error=str(restore_error),
-        )
-        PENDING_RESTORE_PATH.unlink(missing_ok=True)
+    except Exception as error:
+        logger.exception("Database replacement or initialization failed; rolling back")
+        request["restore_error"] = str(error)
+        _save_restore_phase(request, "rollback")
+        _rollback_restore(request, safety_path)
         return
 
     _record_restore_result(status="succeeded", request=request)
     PENDING_RESTORE_PATH.unlink(missing_ok=True)
-    logger.info("Database restore completed snapshot=%s", snapshot_id)
+    logger.info("Database restore completed snapshot=%s", request["snapshot_id"])

@@ -33,6 +33,12 @@ class SearchHitResponse(ResponseModel):
     context_after: str | None = None
 
 
+class AudioTaskStatusResponse(ResponseModel):
+    id: int
+    transcript_status: str
+    ai_status: str
+
+
 class AudioItemResponse(ResponseModel):
     id: int
     file_path: str
@@ -134,10 +140,15 @@ class OkResponse(ResponseModel):
     ok: bool
 
 
+class BatchAudioErrorResponse(ResponseModel):
+    audio_id: int
+    error: str
+
+
 class BatchTaskResponse(ResponseModel):
     created: int
     skipped: int
-    errors: list[dict[str, Any]]
+    errors: list[BatchAudioErrorResponse]
     task_ids: list[int]
     privacy_warning: str | None = None
     privacy_warning_code: str | None = None
@@ -151,7 +162,7 @@ class BatchOrganizationResponse(ResponseModel):
     unchanged_count: int
     duplicate_count: int
     relationship_changes: int
-    errors: list[dict[str, Any]]
+    errors: list[BatchAudioErrorResponse]
 
 
 class AISuggestionsResponse(ResponseModel):
@@ -395,22 +406,6 @@ class ActivityFeedResponse(ResponseModel):
     failed_count: int
 
 
-class LibraryHealthTaskResponse(ResponseModel):
-    id: int
-    task_type: str
-    status: str
-    input: dict[str, Any]
-    result: dict[str, Any] | None = None
-    total_items: int
-    processed_items: int
-    error_message: str | None = None
-    error_code: str | None = None
-    created_at: str
-    started_at: str | None = None
-    finished_at: str | None = None
-    updated_at: str
-
-
 class LibraryDuplicateAudioResponse(ResponseModel):
     id: int
     title: str
@@ -426,6 +421,27 @@ class LibraryDuplicateGroupResponse(ResponseModel):
     duration_seconds: float | None = None
     title: str | None = None
     audio_items: list[LibraryDuplicateAudioResponse]
+
+
+class LibraryHealthTaskResultResponse(ResponseModel):
+    confirmed_groups: list[LibraryDuplicateGroupResponse] | None = None
+    errors: list[dict[str, Any]] | None = None
+
+
+class LibraryHealthTaskResponse(ResponseModel):
+    id: int
+    task_type: str
+    status: str
+    input: dict[str, Any]
+    result: LibraryHealthTaskResultResponse | None = None
+    total_items: int
+    processed_items: int
+    error_message: str | None = None
+    error_code: str | None = None
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    updated_at: str
 
 
 class LibraryHealthRootResponse(ResponseModel):

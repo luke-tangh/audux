@@ -11,6 +11,7 @@ Audux Lite 在同一本机进程中提供 React 前端和 FastAPI 服务。跨�
 | `frontend/src/` | React UI、hooks、共享类型和经 `api.ts` 集中的 HTTP 客户端 |
 | `frontend/tests/visual/` | Playwright 工作流、可访问性与截图测试 |
 | `backend/app/routes/` | 薄 HTTP request / response 层 |
+| `backend/app/modules/` | 转录请求校验、限定范围的检索与事务内搜索索引更新 |
 | `backend/app/services/` | 可复用业务逻辑与安全边界 |
 | `backend/app/tasks.py` | 后台任务生命周期、取消与中断恢复 |
 | `backend/tests/` | pytest 单元与 API 集成测试 |
@@ -51,15 +52,24 @@ Vite 和 FastAPI 分别在两个终端运行。开发客户端默认连接 8765 
 `AUDUX_ALLOWED_ORIGINS` 只填写准确的开发页面来源。要验证打包后的流程，在 `frontend/`
 运行 `npm run build` 和 `npm run preview`。Lite 在 `src/api.ts` 使用页面来源，无需配置跨域访问。
 
+修改 FastAPI 请求、响应或音频列表参数后，在仓库根目录执行
+`uv run --locked python backend/generate_api_types.py`，并提交生成的
+`frontend/src/api/generated.ts`。前端在 `frontend/src/types.ts` 中复用这些类型并细化界面状态。
+CI 会检查生成文件是否与本地 OpenAPI 一致。
+
 ## Backend 验证
 
 从 `backend/` 执行：
 
 ```bash
-uv run --locked --group test ruff check app tests
+uv audit --locked --preview-features audit-command
+uv run --locked --group test ruff check app tests *.py
+uv run --locked python generate_api_types.py --check
+uv run --locked python evals/v0_7/run_retrieval_eval.py
+uv run --locked python evals/v0_7/scale_drill.py
 
 uv run --locked --group test mypy \
-  app/worker_supervisor.py app/task_runtime.py app/db.py
+  app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
 
 uv run --locked --group test python -m pytest tests
 
@@ -88,6 +98,7 @@ uv run --locked --group test coverage report --include='app/worker_supervisor.py
 从 `frontend/` 执行：
 
 ```bash
+npm audit
 npm test
 npm run test:coverage
 npm run typecheck
@@ -98,6 +109,7 @@ npm run build
 可访问性变更还需运行：
 
 ```bash
+npx playwright install --only-shell chromium
 npm run test:visual
 ```
 
@@ -120,15 +132,18 @@ npm run test:visual
 
 1. 同步 `origin`，将本地 `main` 快进至远端最新提交，再为本次变更创建独立分支。
    每个提交聚焦一件事。提交前检查 `git diff --cached` 和 `git diff --cached --check`。
-2. 用临时数据运行相关测试。修改发布工具时，在仓库根目录补跑
-   `python -m pytest scripts/test_clean_local_branches.py`。
+2. 用临时数据运行相关测试。在根目录执行 `uv run --locked --group test python -m pytest scripts`，
+   暂存后运行 `python3 scripts/check_private_keys.py`。CI 检查索引中的可疑文件名与 PEM 私钥头，
+   其他敏感信息仍需检查差异。文档改动可运行
+   `uv run --locked --group test python -m pytest backend/tests/test_documentation.py`。
 3. 创建目标为 `main` 的 PR，说明改动、实测范围、跳过的平台、风险和回滚办法。
    日志和截图中不得包含凭据、用户路径或真实资料库数据。
 4. 保持分支与主线同步，解决所有评审讨论。五项必需检查分别覆盖后端与检索评测、
    前端测试与构建、Chromium 视觉与无障碍、Windows Lite、macOS Lite。检查失败时在原分支修复。
-5. 通过检查后使用 Squash 合并，也可以启用 Squash 自动合并。管理员同样遵守分支保护和
-   线性历史要求。合并后快进本地 `main`，运行 `python scripts/clean_local_branches.py`
+5. GitHub **仅允许 Squash 合并**，支持自动合并。必须通过 PR，当前单维护者模式要求的
+   批准数为 0。必需检查、解决评审讨论、线性历史、禁止强推和删除 `main` 同样适用于管理员。
+   合并后 GitHub 自动删除已合并的源分支。快进本地 `main`，运行 `python scripts/clean_local_branches.py`
    预览已确认 PR 合并的分支。仅在确认要删除这些分支时加 `--delete`。
 
 准备新版本时请遵循[发布清单](release-checklist.md)。合并 PR 不会公开发布。
-在打标签前，使用计划发布的同一提交完成两次手动构建。
+Squash 合并后在同一 `main` 提交完成两次手动构建和三平台验收记录，再打标签。功能分支构建不计入。

@@ -1,6 +1,5 @@
 """Safe missing-audio candidate discovery, preview, and relinking."""
 
-from collections.abc import Callable
 from pathlib import Path
 
 from sqlalchemy import func
@@ -22,7 +21,7 @@ from ..models import (
     TranscriptSegment,
     now_iso,
 )
-from ..search import rebuild_audio_search_index
+from ..modules.retrieval.indexes import stage_index_refresh
 from ..time_utils import utc_timestamp_iso
 from .errors import ServiceError
 from .media_paths import path_within_configured_root
@@ -270,7 +269,6 @@ def commit_safe_relink(
     expected_audio_updated_at: str,
     expected_file_size: int,
     expected_mtime_ns: int,
-    rebuild_index: Callable[..., None] = rebuild_audio_search_index,
 ) -> dict:
     item = session.get(AudioItem, audio_id)
     if not item:
@@ -301,7 +299,7 @@ def commit_safe_relink(
         item.updated_at = now_iso()
         session.add(item)
         session.flush()
-        rebuild_index(session, int(item.id), commit=False)
+        stage_index_refresh(session, int(item.id))
         session.commit()
         session.refresh(item)
     except Exception:

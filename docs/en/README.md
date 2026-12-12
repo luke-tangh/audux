@@ -2,12 +2,17 @@
 
 [Repository home](../../README.md) · English · [简体中文](../zh-CN/README.md)
 
-This documentation describes Audux `2.0.0`, database schema v6, and portable archive format v1.
+This documentation describes the Audux `2.0.0` release candidate, database schema v6, and portable archive format v1.
 The [v2 compatibility contract](reference/compatibility.md) defines the public stability boundary.
+
+Check [the published tag](https://github.com/luke-tangh/audux/releases) before downloading.
+The v1.0.0 Lite ZIP uses the same naming scheme and lacks v2 options such as `--stop` and
+`--mcp`. [Run from source](contributing/building.md#browser-lite) until a v2 build is available.
 
 ## Start here
 
 - **First-time users:** [Install and get started](user-guide/getting-started.md)
+- [Review transcripts, approve changes and migrate a library](user-guide/workflows.md)
 - **ASR or AI setup:** [AI, ASR, and MCP configuration](user-guide/configuration.md)
 - **Data and privacy:** [Data, backup, and security](user-guide/data-and-security.md)
 - **Startup or task failures:** [Troubleshooting](user-guide/troubleshooting.md)
@@ -25,6 +30,8 @@ The [v2 compatibility contract](reference/compatibility.md) defines the public s
 | [Project planning](project/README.md) | Contributors and product maintainers | Roadmap, completed stages, priorities, and candidate work |
 | [Release notes](releases/README.md) | All readers | Stable releases and historical internal candidates |
 | [Historical material](history/README.md) | Maintainers tracing early decisions | Frozen documents that are not current contracts |
+
+[Contribute](../../CONTRIBUTING.md) · [Private vulnerability reports](../../SECURITY.md)
 
 ## Operating model
 

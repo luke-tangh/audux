@@ -11,7 +11,7 @@ from ..models import (
     Transcript,
     TranscriptSegment,
 )
-from ..search import rebuild_audio_search_index, search_audio_ids
+from ..search import search_audio_ids
 
 
 def audio_sort_clauses(sort: str):
@@ -624,13 +624,3 @@ def build_audio_items_stmt(
         )
 
     return stmt
-
-
-def rebuild_many_audio_search_indexes(session: Session, audio_ids: list[int]):
-    try:
-        for audio_id in audio_ids:
-            rebuild_audio_search_index(session, audio_id, commit=False)
-        session.commit()
-    except Exception:
-        session.rollback()
-        raise

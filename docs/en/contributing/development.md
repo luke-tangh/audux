@@ -13,6 +13,7 @@ shared TypeScript types, implementation and tests in sync across both layers.
 | `frontend/src/` | React UI, hooks, shared types, and HTTP through `api.ts` |
 | `frontend/tests/visual/` | Playwright workflows, accessibility, and screenshots |
 | `backend/app/routes/` | Thin HTTP request/response layer |
+| `backend/app/modules/` | Transcription admission, scoped retrieval, and transactional search indexing |
 | `backend/app/services/` | Reusable business logic and security boundaries |
 | `backend/app/tasks.py` | Background-task lifecycle, cancellation, and recovery |
 | `backend/tests/` | pytest unit and API integration tests |
@@ -54,15 +55,24 @@ Only allow the exact Vite origin in `AUDUX_ALLOWED_ORIGINS`. For the packaged wo
 run `npm run build` and `npm run preview` from `frontend/`. Lite uses the page origin in
 `src/api.ts` and needs no CORS override.
 
+After changing FastAPI request models, responses, or audio list parameters, run
+`uv run --locked python backend/generate_api_types.py` at the repository root and commit
+`frontend/src/api/generated.ts`. The UI refines these contracts in `frontend/src/types.ts`.
+CI checks the generated file against the local OpenAPI document.
+
 ## Backend validation
 
 Run from `backend/`:
 
 ```bash
-uv run --locked --group test ruff check app tests
+uv audit --locked --preview-features audit-command
+uv run --locked --group test ruff check app tests *.py
+uv run --locked python generate_api_types.py --check
+uv run --locked python evals/v0_7/run_retrieval_eval.py
+uv run --locked python evals/v0_7/scale_drill.py
 
 uv run --locked --group test mypy \
-  app/worker_supervisor.py app/task_runtime.py app/db.py
+  app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
 
 uv run --locked --group test python -m pytest tests
 
@@ -92,6 +102,7 @@ during application startup.
 Run from `frontend/`:
 
 ```bash
+npm audit
 npm test
 npm run test:coverage
 npm run typecheck
@@ -102,6 +113,7 @@ Deterministic logic tests are colocated `*.test.ts(x)` Vitest files. Significant
 layout, keyboard focus, or accessibility changes also require:
 
 ```bash
+npx playwright install --only-shell chromium
 npm run test:visual
 ```
 
@@ -126,17 +138,23 @@ Run `git diff --check`. Keep `frontend/node_modules/`, `frontend/dist-lite/` and
 
 1. Fetch `origin`, fast-forward `main`, and create a short-lived branch for one change.
    Keep commits focused and review `git diff --cached` and `git diff --cached --check`.
-2. Run the relevant checks above with temporary data. When changing release tooling, also run
-   `python -m pytest scripts/test_clean_local_branches.py` from the repository root.
+2. Run the relevant checks above with temporary data. From the root run
+   `uv run --locked --group test python -m pytest scripts` and, after staging,
+   `python3 scripts/check_private_keys.py`. CI checks indexed filenames and PEM private key
+   headers. Review the diff for other secrets. Run the [documentation tests](../../../backend/tests/test_documentation.py)
+   with `uv run --locked --group test python -m pytest backend/tests/test_documentation.py`.
 3. Open a PR targeting `main`. Describe the change, tests, skipped platforms, risks, and recovery
    plan. Keep credentials, local paths and library data out of logs and screenshots.
 4. Keep the branch up to date and resolve all review threads. The five required GitHub Actions
    checks cover backend tests and retrieval, frontend checks and build, Chromium visual and
    accessibility tests, and Lite tests on Windows and macOS. Fix failures on the PR branch.
-5. Use squash merge or squash auto-merge after checks pass. The protected branch requires
-   linear history and applies to admins too. After merging, fast-forward local `main`.
+5. GitHub permits **Squash only**, including auto-merge. A PR is required. The current single-maintainer
+   policy requires zero approving reviews. Required checks, resolved threads, linear history and
+   the ban on force pushes and branch deletion also apply to admins. GitHub deletes merged
+   head branches automatically. After merging, fast-forward local `main`.
    Run `python scripts/clean_local_branches.py` to preview branches with a verified merged PR.
    Use `--delete` only for branches you intend to remove.
 
 For a new version, follow the [release checklist](release-checklist.md). Merging a PR does
-not publish a release. Run both manual builds on the intended commit before tagging.
+not publish a release. After Squash, run both manual builds and record three-platform
+acceptance on the same `main` commit before tagging. Topic builds cannot qualify.

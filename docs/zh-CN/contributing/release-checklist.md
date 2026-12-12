@@ -13,37 +13,27 @@
 
 ## 1. 自动化预检
 
-从仓库根目录执行：
+按[开发指南](development.md)中的命令和各文件覆盖率门槛，使用锁定依赖执行
+[质量检查](../../../.github/workflows/quality-gates.yml)。核对 `VERSION`、Python 与 npm 项目版本、
+锁文件和后端版本。
 
-```bash
-cd backend
-uv run --locked --group test python -m pytest tests \
-  --cov=app --cov-branch \
-  --cov-report=term-missing:skip-covered --cov-report=xml \
-  --cov-fail-under=70
-uv run --locked python evals/v0_7/run_retrieval_eval.py
-
-cd ../frontend
-npm run test:coverage
-npm run typecheck
-npm run build
-npm run test:visual
-cd ..
-git diff --check
-```
-
-核对 `VERSION`、Python、npm、锁文件和后端版本。构建前运行后端、前端、Playwright 和
-Lite 平台测试，复核[依赖安全公告](../reference/security-advisories.md)。第三方 Actions 应固定到完整提交 SHA。
+- 运行 Git 索引私钥检查、仓库脚本测试、`uv audit --locked --preview-features audit-command`、
+  Ruff、指定范围的 mypy、`generate_api_types.py --check`、后端分支覆盖率（整体 70% 和六个文件
+  各自的门槛）、`run_retrieval_eval.py` 与 `scale_drill.py`。
+- 在 `frontend/` 执行 `npm ci`、`npm audit`、类型检查、覆盖率、构建和 Chromium 视觉与无障碍测试。
+  确认 Windows 和 macOS Lite 检查通过，运行 `git diff --check`。
+- 复核[依赖安全公告](../reference/security-advisories.md)和第三方 Actions 的完整提交 SHA。
 
 ## 2. 构建演练
 
-手动运行两次 `Internal Builds and Lite Release`。先从功能分支或 `main` 使用
-`signed_preflight=false` 执行无密钥内部构建。按 `VERSION` 准备非空的
-`docs/en/releases/v<版本号>.md` 和 `docs/zh-CN/releases/v<版本号>.md`。沿用上一版的
-页首导航，保留各自的文档首页链接，将语言切换链接指向本版本的另一语言页面。
-合入 `main` 后从该分支使用 `signed_preflight=true` 演练发布。后者需要 `release` 环境的
-`AUDUX_WHISPER_MANIFEST_PRIVATE_KEY` 和 `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`。
-两次手动运行都不公开发布。
+先通过 PR 将待发布内容 Squash 合入 `main`。按 `VERSION` 准备非空的
+`docs/en/releases/v<版本号>.md` 和 `docs/zh-CN/releases/v<版本号>.md`，各自链接到文档首页
+和同一版本的另一语言页面。记录合并后的完整 SHA。在 **同一 main 提交** 手动运行两次
+**Internal Builds and Lite Release**。
+
+1. 先用 `signed_preflight=false` 运行无签名构建。功能分支的试构建不计入演练。
+2. 再用 `signed_preflight=true` 和[发布密钥](building.md#whisper-companion)进行签名构建。
+   保留两次 Actions 运行的数字 ID，在 14 天内下载签名候选包。两次均不公开发布。
 
 候选包应恰好包含 9 个文件。
 
@@ -51,8 +41,21 @@ Lite 平台测试，复核[依赖安全公告](../reference/security-advisories.
   和 `audux-whisper-<target>.zip`。
 - `whisper-components.json`、`whisper-components.json.sig` 和 `SHA256SUMS`。
 
-执行 `python backend/release_artifacts.py verify --input <候选目录>`，核对来源证明并验证 Whisper
-清单签名。每个 ZIP 只能包含一个可执行文件、非空的 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。
+在已审查的提交上，将 `candidate_dir` 设为仅含这九个文件的目录，`release_sha` 设为已核对的
+完整提交 SHA，`trusted_public_pem` 设为从独立可信渠道取得的公钥 PEM 路径。
+使用已登录且支持 `gh attestation verify` 的 GitHub CLI。
+
+```bash
+uv run --locked python backend/release_artifacts.py verify \
+  --input "$candidate_dir" --repo luke-tangh/audux \
+  --source-sha "$release_sha" --public-key "$trusted_public_pem"
+```
+
+该命令检查文件名、哈希、ZIP 成员、组件可执行文件大小和哈希、Ed25519 签名，并按仓库、工作流
+和源码 SHA 核验九个文件的 GitHub 来源证明。每个 ZIP 只能含一个可执行文件、`LICENSE` 和
+`THIRD_PARTY_NOTICES.txt`，均不能为空。离线时可用
+`python3 backend/release_artifacts.py checksums --input "$candidate_dir"` 仅检查校验和。
+发布前仍需完整验证。
 
 ## 3. 全新安装冒烟测试
 
@@ -112,7 +115,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 - 恢复前自动生成 `database.pre-restore-*.sqlite`；损坏快照、较新 schema、活动任务和
   空间不足均应在切换前被拒绝。
 - Lite 保留待恢复请求并明确提示手动重启。
-- 模拟目标库初始化失败时自动换回恢复前快照，并在设置中显示 rolled-back 结果。
+- 模拟目标库初始化失败时自动换回恢复前快照，并在设置中显示 rolled_back 结果。
 - 用 `0.9.0-beta.1` 和 `1.0.0` 的 schema v6 数据启动 Lite，确认无需迁移且数据未被改写；再按
   [兼容性契约](../reference/compatibility.md#弃用备份与回滚)用 `pre_update` 快照演练回滚。
 
@@ -120,8 +123,10 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 
 - 先占用默认端口 `8765` 再启动应用，确认 Lite 自动选择其他回环端口。
 - 退出服务并确认备用端口释放。
-- Lite在未安装组件时明确提示，不创建本地转写任务。
-- 从 Release manifest 下载、验证 `whisper-components.json.sig`、校验 ZIP 与可执行文件哈希
+- Lite 在未安装组件时明确提示，不创建本地转写任务。
+- 正式发布前，用 `AUDUX_WHISPER_MANIFEST_URL` 指向受信 HTTPS 镜像或本机回环服务上的
+  签名候选清单 `whisper-components.json`，将签名和三份 Whisper ZIP 放在同一目录。
+  下载并验证 `whisper-components.json.sig`、校验 ZIP 与可执行文件哈希
   并安装 Whisper companion，完成一次本地转写。
 - 分别篡改 manifest、`.sig`、ZIP、可执行文件和 descriptor 声明大小，确认安装在替换现有
   component 前失败；已安装 component 被修改后不得继续作为可用 companion。
@@ -136,8 +141,8 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 
 ## 6. v2.0 归档、诊断与长期运行门槛
 
-- 导出当前格式归档，解包核对 manifest、数据 SHA-256 和实体计数；搜索归档确认不含 API Key、
-  本地 API Token、绝对媒体根路径和日志。
+- 核对归档 manifest、哈希与计数。确认排除服务商设置、本地 Token 文件、绝对媒体路径字段与日志，
+  合成的自由文本仍保留。导入和导出分别验证 ZIP 和解压 JSON 总量的 64 MiB 限制。快照须保密。
 - 在空临时资料库执行归档 dry-run 和全量导入；确认所有音频标记为待重新关联，Transcript
   revisions、章节、Tag、Playlist、保存视图、质量 issue 和 Agent 审计完整，FTS 可用。
 - 对非空资料库、损坏 zip、额外 zip member、较旧/较新 schema、修改后的 pending import 和
@@ -150,11 +155,17 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 - Linux、Windows、macOS 分别从目标系统构建并执行上述 smoke；检查发布包不含 debug
   placeholder，MCP `--mcp` 入口和可选 Whisper component 均可运行。
 
-## 7. 公开发布门槛
+## 7. 记录验收与公开发布
 
-核对两次演练、schema 兼容性、隐私、匿名评测与三平台验证记录。新版本须有中英文发布说明，
-产物须符合[兼容性契约](../reference/compatibility.md)。只有位于 `main` 历史中且与 `VERSION`
-一致的新稳定版标签 `v2.<minor>.<patch>` 才能进入公开发布。
-
-工作流先创建草稿，重新下载全部文件并通过 `SHA256SUMS` 校验后才发布。发布后再次下载
-这 9 个文件，核对哈希、组件清单签名、许可清单和各平台启动结果。
+1. 在同一 `main` 提交运行 **Record Lite release evidence**，填入无签名和签名构建的运行 ID。
+   Linux x64、Windows x64、macOS arm64 各填五个整数，依次为 Lite 分钟数、MCP 分钟数、
+   峰值内存 MiB、残留子进程数、失败任务数，用英文逗号分隔，不加空格。两项运行时间各至少
+   480 分钟，峰值内存须大于零，残留进程数须为零。失败数包含主动制造的故障。
+   解决意外失败，确认三平台均完成冒烟、恢复等清单项目后再勾选通过。
+2. 复核 Actions 摘要并保留运行链接。工作流核验构建任务、提交和填报门槛，测量数据和恢复结果
+   由维护者人工确认。记录前若 `main` 已变化，请针对新提交重新演练并验收。
+3. 仅由指定标签维护者在 `main` 历史中已验收的提交上创建与 `VERSION` 一致的稳定版标签
+   `v2.<minor>.<patch>`。标签工作流在签名前要求同一 SHA 有成功的验收记录，重新构建并完整验证
+   发布文件，创建草稿，再将下载的文件与已验证的 `SHA256SUMS` 比对后发布。
+4. 把九个公开文件重新下载到新目录，使用第 2 节的命令再次完整验证，检查许可清单及各平台启动结果。
+   保留发布记录并遵循[兼容性契约](../reference/compatibility.md)。

@@ -15,7 +15,7 @@ installed copy and rejects the emSign ECC Root CA - G3 fingerprint. See the
 [Python guidance](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)
 and [certifi advisory](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2).
 
-The quality gates run `uv audit --locked` and `npm audit` (in `frontend/`).
+The quality gates run `uv audit --locked --preview-features audit-command` and `npm audit` (in `frontend/`).
 CodeQL scans Python, JavaScript/TypeScript and GitHub Actions on pull requests, pushes to
 the main development branches and a weekly schedule.
 

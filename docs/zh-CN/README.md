@@ -5,12 +5,17 @@
 Audux 是一款本地优先的私人音频知识库应用。它把本地音频扫描、播放与整理、
 Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，并且不会修改原始音频文件。
 
-本文档对应 `2.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
+本文档对应源码候选版 `2.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
 [v2 稳定性与兼容性契约](reference/compatibility.md)。
+
+下载前请核对[发布标签](https://github.com/luke-tangh/audux/releases)。v1.0.0 的 Lite 压缩包
+采用相同的命名方式，但不支持 v2 的 `--stop`、`--mcp` 等选项。
+v2 发布前可[从源码启动](contributing/building.md#browser-lite)。
 
 ## 从这里开始
 
 - **第一次使用 Audux**：[安装与快速上手](user-guide/getting-started.md)
+- [修订转写、审批变更与迁移资料库](user-guide/workflows.md)
 - **配置转写或 AI**：[AI、ASR 与 MCP 配置](user-guide/configuration.md)
 - **了解数据与隐私**：[数据、备份与安全](user-guide/data-and-security.md)
 - **遇到启动或任务问题**：[故障排查](user-guide/troubleshooting.md)
@@ -28,6 +33,8 @@ Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，
 | [项目规划](project/README.md) | 贡献者与产品维护者 | 当前路线图、已完成阶段和候选增强项 |
 | [发布记录](releases/README.md) | 所有读者 | 稳定版本与历史内部候选说明 |
 | [历史资料](history/README.md) | 需要追溯早期决策的维护者 | 已冻结且不代表当前契约的历史文档 |
+
+[参与贡献](../../CONTRIBUTING.md) · [私密报告安全问题](../../SECURITY.md)
 
 ## 核心能力
 
@@ -98,6 +105,7 @@ npm run dev
 │   ├── src/
 │   └── tests/visual/
 ├── docs/
+│   ├── en/                 # 英文文档
 │   └── zh-CN/              # 中文用户、参考、开发、规划与发布文档
 ├── pyproject.toml
 ├── uv.lock

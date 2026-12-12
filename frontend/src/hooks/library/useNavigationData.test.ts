@@ -117,4 +117,23 @@ describe("useNavigationData", () => {
       await Promise.all(loads);
     });
   });
+
+  it("ignores navigation responses started before an import", async () => {
+    let release!: (roots: never[]) => void;
+    apiMocks.listTags.mockResolvedValue([]);
+    apiMocks.listPlaylists.mockResolvedValue([]);
+    apiMocks.listLibraryRoots
+      .mockReturnValueOnce(new Promise<never[]>((resolve) => { release = resolve; }))
+      .mockResolvedValue([{ id: 1, path: "/new" }]);
+    const { result } = renderHook(() => useNavigationData());
+
+    await act(async () => {
+      const stale = result.current.ensureNavigation();
+      result.current.invalidateNavigation();
+      await result.current.ensureNavigation();
+      release([]);
+      await stale;
+    });
+    expect(result.current.roots.map((root) => root.path)).toEqual(["/new"]);
+  });
 });

@@ -3,7 +3,8 @@
 [用户指南](README.md) · [中文文档首页](../README.md) · [English](../../en/user-guide/configuration.md) · 简体中文
 
 Audux 的核心播放、手工编辑、关键词搜索和导出不依赖 ASR、LLM 或网络。Provider 配置
-保存在本地设置中；API Key 不进入任务 payload、归档或诊断包，也不应出现在日志中。
+保存在本地设置中。任务载荷、可移植归档与诊断包排除密钥配置字段。
+[数据库快照](data-and-security.md)包含这些设置。请勿将密钥写入提示词、元数据或日志。
 
 ## 本地 Whisper
 
@@ -23,10 +24,12 @@ Whisper companion；下载前会用应用内置 Ed25519 公钥验证 manifest �
 `large-v3` 等模型权重在首次转写时下载到
 `~/.audux/models/faster-whisper/`，移除 companion 不会删除模型缓存。
 
-源码开发时也可以安装 ASR extra：
+安装器会查找与应用版本对应的发布标签。若 v2 组件尚未发布，请使用源码和 ASR 扩展，
+构建前端后在仓库根目录运行以下命令。
 
 ```bash
 uv sync --locked --extra asr
+uv run --locked --extra asr python backend/run_browser_lite.py
 ```
 
 测试自建 HTTPS/loopback manifest 时，可设置 `AUDUX_WHISPER_MANIFEST_URL`；源码开发还必须

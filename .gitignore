@@ -6,3 +6,11 @@ coverage.xml
 htmlcov/
 
 scripts/__pycache__/
+
+# Local signing keys. Keep public verification keys visible.
+*-private.pem
+private.pem
+private_key.pem
+*.key
+*.p12
+*.pfx

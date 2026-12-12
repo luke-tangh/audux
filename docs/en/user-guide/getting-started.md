@@ -3,6 +3,10 @@
 [User guide](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/user-guide/getting-started.md)
 
+> These steps apply to Lite 2.0.0, currently a source candidate. Check the release tag before
+> downloading. v1.0.0 uses the same Lite filenames and lacks `--stop` and `--mcp`.
+> If no v2 release is listed, [start Lite from source](../contributing/building.md#browser-lite).
+
 Audux Lite runs a local service and opens your browser. Download the ZIP for your
 [platform](../reference/compatibility.md) from [GitHub Releases](https://github.com/luke-tangh/audux/releases)
 and verify it against the same release’s `SHA256SUMS`. Packaged Lite requires no Python or Node.js
@@ -127,13 +131,15 @@ Open `http://127.0.0.1:5173`. For Lite features such as file dialogs and version
    results appear.
 3. Install the optional Whisper companion or configure external ASR/LLM providers in Settings.
 4. Organize the library with tags, playlists, saved views, and batch actions.
-5. Create a database snapshot under maintenance settings. Snapshots do not contain original audio.
+5. Create a database snapshot under maintenance settings. Keep it private because it can
+   include API keys. Back up audio separately.
 
 Audux reads original media in place. Removing a library root, playlist, or the application must not
 delete or modify the original files.
 
 ## Next steps
 
+- [Transcript edits, approvals and migration](workflows.md)
 - [AI, ASR, and MCP configuration](configuration.md)
 - [Data, backup, and security](data-and-security.md)
 - [Troubleshooting](troubleshooting.md)

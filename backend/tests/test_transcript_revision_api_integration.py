@@ -1,6 +1,7 @@
 import pytest
 from sqlmodel import Session, select
 
+from app.modules.retrieval import indexes
 from app.models import AudioItem, Transcript, TranscriptSegment
 from app.schemas import TranscriptSegmentUpdate
 from app.search import search_audio_ids
@@ -262,8 +263,8 @@ class TestTranscriptRevisionApi(ApiIntegrationTest):
             raise RuntimeError("index failed")
 
         monkeypatch.setattr(
-            transcript_service,
-            "rebuild_audio_search_index",
+            indexes,
+            "refresh_indexes",
             fail_index_update,
         )
         with pytest.raises(RuntimeError):

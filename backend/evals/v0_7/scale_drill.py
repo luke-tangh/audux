@@ -1,6 +1,7 @@
 """Exercise v0.7 retrieval, Agent cancellation and playback lookup with 10k items."""
 
 import json
+import os
 import sys
 import tempfile
 import time
@@ -11,19 +12,22 @@ from pathlib import Path
 def main() -> None:
     runtime = tempfile.TemporaryDirectory(prefix="audux-v07-scale-")
     runtime_path = Path(runtime.name)
-    original_home = Path.home
-    Path.home = classmethod(lambda cls: runtime_path)  # type: ignore[method-assign]
+    os.environ["AUDUX_DATA_DIR"] = str(runtime_path)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     tracemalloc.start()
 
     try:
-        from sqlalchemy import text
         from sqlmodel import Session
 
         from app import db
         from app.models import AudioItem
+        from app.modules.retrieval.indexes import stage_index_refresh
         from app.schemas import AgentConversationCreate, AgentRunCreate, AgentScope
-        from app.services.agent_service import cancel_run, create_conversation, create_run
+        from app.services.agent_service import (
+            cancel_run,
+            create_conversation,
+            create_run,
+        )
         from app.services.retrieval_service import search_segments
 
         db.create_db_and_tables()
@@ -40,18 +44,7 @@ def main() -> None:
             ]
             session.add_all(rows)
             session.flush()
-            session.execute(
-                text(
-                    """
-                    INSERT INTO segment_search_index(
-                        audio_id, transcript_id, segment_id, segment_index,
-                        start_seconds, end_seconds, title, author, description,
-                        tags, transcript
-                    ) VALUES (:audio_id, 0, 0, 0, 0, 60, :title, '', '', '', '')
-                    """
-                ),
-                [{"audio_id": int(row.id), "title": row.title_original} for row in rows],
-            )
+            stage_index_refresh(session, (int(row.id) for row in rows))
             session.commit()
 
             wall_started = time.perf_counter()
@@ -66,11 +59,24 @@ def main() -> None:
             search_cpu_ms = (time.process_time() - cpu_started) * 1000
             assert result["items"] and result["items"][0]["audio_id"] == rows[-1].id
 
+            last_id = rows[-1].id
+            frequent_started = time.perf_counter()
+            frequent = search_segments(
+                session,
+                "Scale",
+                AgentScope(kind="audio", audio_id=last_id),
+                limit=1,
+            )
+            frequent_ms = (time.perf_counter() - frequent_started) * 1000
+            assert [row["audio_id"] for row in frequent["items"]] == [last_id]
+
             conversation = create_conversation(
                 session,
                 AgentConversationCreate(scope=AgentScope(kind="library")),
             )
-            run = create_run(session, conversation["id"], AgentRunCreate(content="needle9999"))
+            run = create_run(
+                session, conversation["id"], AgentRunCreate(content="needle9999")
+            )
             cancel_started = time.perf_counter()
             canceled = cancel_run(session, run["id"])
             cancel_ms = (time.perf_counter() - cancel_started) * 1000
@@ -90,6 +96,7 @@ def main() -> None:
         metrics = {
             "item_count": item_count,
             "first_result_latency_ms": round(search_ms, 3),
+            "frequent_scoped_query_ms": round(frequent_ms, 3),
             "search_cpu_ms": round(search_cpu_ms, 3),
             "agent_cancel_latency_ms": round(cancel_ms, 3),
             "playback_lookup_latency_ms": round(playback_lookup_ms, 3),
@@ -98,13 +105,14 @@ def main() -> None:
             "retrieval_mode": result["retrieval_mode"],
         }
         assert search_ms < 5_000
+        assert frequent_ms < 5_000
         assert cancel_ms < 500
         assert playback_lookup_ms < 500
         assert database_bytes < 128 * 1024 * 1024
         print(json.dumps(metrics, ensure_ascii=False, indent=2))
     finally:
         tracemalloc.stop()
-        Path.home = original_home  # type: ignore[method-assign]
+        db.engine.dispose()
         runtime.cleanup()
 
 

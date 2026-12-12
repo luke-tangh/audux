@@ -1,6 +1,7 @@
-"""Run the v0.6 snapshot/revision/restore exit drill in an isolated temporary home."""
+"""Run the v0.6 snapshot/revision/restore exit drill in an isolated temporary data directory."""
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -9,8 +10,9 @@ from pathlib import Path
 def main() -> None:
     runtime = tempfile.TemporaryDirectory(prefix="audux-v06-restore-drill-")
     runtime_path = Path(runtime.name)
-    original_home = Path.home
-    Path.home = classmethod(lambda cls: runtime_path)  # type: ignore[method-assign]
+    # AUDUX_DATA_DIR takes precedence over HOME. Override it before any app import.
+    os.environ["AUDUX_DATA_DIR"] = str(runtime_path)
+    engine = None
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
     try:
@@ -21,6 +23,9 @@ def main() -> None:
         from app.services import backup_service
         from app.services.transcript_service import create_transcript_revision
 
+        if db.APP_DATA_DIR != runtime_path.resolve():
+            raise RuntimeError("Refusing to run outside the temporary drill directory")
+        engine = db.engine
         db.create_db_and_tables()
         audio_count = 100
         revisions_per_audio = 5
@@ -110,7 +115,8 @@ def main() -> None:
             )
         )
     finally:
-        Path.home = original_home  # type: ignore[method-assign]
+        if engine is not None:
+            engine.dispose()
         runtime.cleanup()
 
 

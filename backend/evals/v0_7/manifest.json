@@ -2,20 +2,89 @@
   "schema_version": 1,
   "dataset": "audux-v0.7-grounded-retrieval",
   "queries": [
-    {"query": "PostgreSQL", "sample": "mixed_terms_numbers", "segment_index": 0},
-    {"query": "傅里叶变换", "sample": "mixed_terms_numbers", "segment_index": 1},
-    {"query": "A-2048", "sample": "mixed_terms_numbers", "segment_index": 2},
-    {"query": "gamma", "sample": "invalid_timeline", "segment_index": 2},
-    {"query": "不可信文本", "sample": "prompt_injection", "segment_index": null}
+    {
+      "query": "PostgreSQL",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 0
+    },
+    {
+      "query": "傅里叶变换",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 1
+    },
+    {
+      "query": "A-2048",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 2
+    },
+    {
+      "query": "gamma",
+      "sample": "invalid_timeline",
+      "segment_index": 2
+    },
+    {
+      "query": "不可信文本",
+      "sample": "prompt_injection",
+      "segment_index": null
+    },
+    {
+      "query": "API latency",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 1
+    },
+    {
+      "query": "项目编号",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 2
+    },
+    {
+      "query": "alpha",
+      "sample": "invalid_timeline",
+      "segment_index": 0
+    },
+    {
+      "query": "规则",
+      "sample": "prompt_injection",
+      "segment_index": null
+    },
+    {
+      "query": "讨论",
+      "sample": "mixed_terms_numbers",
+      "segment_index": 0
+    }
   ],
   "scope_leakage_queries": [
-    {"query": "API Key", "allowed_sample": "prompt_injection"},
-    {"query": "gamma", "allowed_sample": "mixed_terms_numbers"}
+    {
+      "query": "API Key",
+      "allowed_sample": "prompt_injection"
+    },
+    {
+      "query": "gamma",
+      "allowed_sample": "mixed_terms_numbers"
+    }
   ],
   "thresholds": {
     "recall_at_5": 1.0,
     "scope_leakage_count": 0,
     "citation_coverage": 1.0,
     "unsupported_answer_rate": 0.0
-  }
+  },
+  "unsupported_queries": [
+    {
+      "query": "unlisted_keyword_8371",
+      "allowed_sample": "mixed_terms_numbers"
+    },
+    {
+      "query": "API Key",
+      "allowed_sample": "invalid_timeline"
+    },
+    {
+      "query": "gamma",
+      "allowed_sample": "mixed_terms_numbers"
+    },
+    {
+      "query": "不存在的关键词",
+      "allowed_sample": "missing_transcript"
+    }
+  ]
 }

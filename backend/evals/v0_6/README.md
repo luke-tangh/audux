@@ -8,9 +8,10 @@
 TTS 差异引入回归结果。
 
 运行 `cd backend && uv run --locked python evals/v0_6/backup_restore_drill.py` 可在一次性
-临时 home 中执行真实规模恢复演练：100 条音频、500 个快照内 revision、100 个快照后
+临时数据目录中执行恢复演练：100 条音频、500 个快照内 revision、100 个快照后
 revision；脚本校验恢复后的 revision 总数、当前 revision 唯一性和恢复结果。临时目录在
-脚本结束时删除，不接触 `~/.audux/`。
+脚本结束时删除。脚本在导入应用前覆盖进程内的 `AUDUX_DATA_DIR`，并在建库前确认实际路径。
+即使终端已配置自定义资料库，也不会在该目录或默认的 `~/.audux/` 中执行演练。
 
 基线字段：
 

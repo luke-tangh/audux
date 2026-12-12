@@ -2,10 +2,10 @@ import { Button, PanelCard } from "../ui";
 import { useTranslation } from "react-i18next";
 
 type AiTabProps = {
-  description?: string;
+  description?: string | null;
   aiTags: string[];
   acceptedTagNames: Set<string>;
-  rawContent?: string;
+  rawContent?: string | null;
   onAnalyze: () => void;
   onAcceptDescription: () => void;
   onAcceptTag: (tagName: string) => void;

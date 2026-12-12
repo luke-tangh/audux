@@ -14,6 +14,7 @@ const apiMocks = vi.hoisted(() => ({
   listLibraryRoots: vi.fn(),
   listSavedViews: vi.fn(),
   listAudioItems: vi.fn(),
+  taskStatuses: vi.fn(),
   listPlaylistItems: vi.fn(),
   getPlaylist: vi.fn(),
   reorderPlaylistItems: vi.fn()
@@ -214,5 +215,78 @@ describe("useLibraryController", () => {
       playlistB.id,
       [202, 201]
     );
+  });
+
+  it("polls only busy ids and keeps the second page and inspector on completion", async () => {
+    vi.useFakeTimers();
+    try {
+      const all = Array.from({ length: 121 }, (_, i) => audioItem(i + 1, "Demo"));
+      all[0].transcript_status = "pending";
+      apiMocks.listAudioItems.mockImplementation(({ offset, limit }) => Promise.resolve({
+        items: all.slice(offset, offset + limit), total: all.length, has_more: offset + limit < all.length
+      }));
+      apiMocks.taskStatuses.mockResolvedValueOnce([all[0]]);
+      const { result, unmount } = renderHook(() => useLibraryController(), { wrapper });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(result.current.audioItems).toHaveLength(120);
+      await act(async () => result.current.loadMoreAudioItems());
+      act(() => result.current.setSelected(all[120]));
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(apiMocks.taskStatuses).toHaveBeenCalledWith([1]);
+      expect(apiMocks.listAudioItems).toHaveBeenCalledTimes(2);
+
+      apiMocks.taskStatuses.mockResolvedValueOnce([
+        { id: 1, transcript_status: "running", ai_status: "none" }
+      ]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(result.current.audioItems[0].transcript_status).toBe("running");
+      expect(apiMocks.listAudioItems).toHaveBeenCalledTimes(2);
+      expect(apiMocks.listLibraryRoots).toHaveBeenCalledTimes(1);
+
+      all[0] = { ...all[0], transcript_status: "done" };
+      apiMocks.taskStatuses.mockResolvedValueOnce([all[0]]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      expect(result.current.audioItems[0].transcript_status).toBe("done");
+      expect(result.current.audioItems).toHaveLength(121);
+      expect(result.current.selected?.id).toBe(121);
+      expect(apiMocks.listAudioItems).toHaveBeenLastCalledWith(
+        expect.objectContaining({ limit: 121, offset: 0 })
+      );
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes beyond the server page cap without resetting pagination", async () => {
+    const all = Array.from({ length: 620 }, (_, i) => audioItem(i + 1, "Demo"));
+    apiMocks.listAudioItems.mockImplementation(({ offset, limit }) => Promise.resolve({
+      items: all.slice(offset, offset + limit), total: all.length, has_more: offset + limit < all.length
+    }));
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.initialized).toBe(true));
+    for (let i = 0; i < 4; i++) {
+      await act(async () => result.current.loadMoreAudioItems());
+    }
+    expect(result.current.audioItems).toHaveLength(600);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(apiMocks.listAudioItems).toHaveBeenCalledTimes(7));
+    expect(apiMocks.listAudioItems).toHaveBeenLastCalledWith(
+      expect.objectContaining({ limit: 100, offset: 500 })
+    );
+    expect(result.current.audioItems).toHaveLength(600);
+    await act(async () => result.current.loadMoreAudioItems());
+    expect(result.current.audioItems).toEqual(all);
+  });
+
+  it("refreshes navigation after the first import", async () => {
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.initialized).toBe(true));
+    apiMocks.listLibraryRoots.mockResolvedValue([{ id: 1, path: "/library" }]);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.roots).toHaveLength(1));
+    expect(apiMocks.listLibraryRoots).toHaveBeenCalledTimes(2);
+    expect(apiMocks.listAudioItems).toHaveBeenCalledTimes(2);
   });
 });

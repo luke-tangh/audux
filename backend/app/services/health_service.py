@@ -8,7 +8,6 @@ from sqlmodel import Session, select
 from ..logger import get_logger
 from ..media_probe import SUPPORTED_EXTS
 from ..models import AudioItem, LibraryHealthTask, LibraryRoot, ScanTask, now_iso
-from ..search import rebuild_audio_search_index
 from .duplicate_detection_service import low_cost_duplicate_groups, run_duplicate_hash
 from .health_task_service import (
     ACTIVE_HEALTH_STATUSES,
@@ -250,7 +249,6 @@ def commit_safe_relink(
         expected_audio_updated_at=expected_audio_updated_at,
         expected_file_size=expected_file_size,
         expected_mtime_ns=expected_mtime_ns,
-        rebuild_index=rebuild_audio_search_index,
     )
 
 

@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
-from ..asr_config import ASR_PROVIDER_FASTER_WHISPER, build_asr_task_payload
+from ..modules.transcript.admission import stage_transcription, validated_payload
 from ..models import (
     AITask,
     AgentOperationAuditEvent,
@@ -24,12 +23,11 @@ from ..models import (
     now_iso,
 )
 from ..schemas import AudioUpdate, SavedViewQuery
-from ..search import rebuild_audio_search_index
+from ..modules.retrieval.indexes import stage_index_refresh
 from .audio_query import build_audio_items_stmt
 from .errors import ServiceError
 from .task_state import BUSY_AUDIO_TASK_STATUSES
 from .saved_view_service import audio_query_kwargs, encode_saved_view_query
-from .whisper_component_service import is_whisper_companion_available
 
 
 MAX_PLAN_ITEMS = 200
@@ -336,7 +334,7 @@ def _apply_item(session: Session, item: AgentOperationItem, asr_payload: dict[st
         audio.updated_at = now_iso()
         session.add(audio)
         session.flush()
-        rebuild_audio_search_index(session, int(audio.id), commit=False)
+        stage_index_refresh(session, int(audio.id))
     elif item.tool_name == "accept_tags":
         name = after["tag_name"]
         tag = session.exec(select(Tag).where(func.lower(Tag.name) == name.lower())).first()
@@ -347,7 +345,7 @@ def _apply_item(session: Session, item: AgentOperationItem, asr_payload: dict[st
         if not session.get(AudioTag, (int(item.audio_id), int(tag.id))):
             session.add(AudioTag(audio_id=int(item.audio_id), tag_id=int(tag.id)))
             session.flush()
-            rebuild_audio_search_index(session, int(item.audio_id), commit=False)
+            stage_index_refresh(session, int(item.audio_id))
     elif item.tool_name == "add_to_playlist":
         if _loads(item.before_json).get("present"):
             return
@@ -363,81 +361,92 @@ def _apply_item(session: Session, item: AgentOperationItem, asr_payload: dict[st
             return
         if asr_payload is None:
             raise ServiceError(409, "ASR configuration is unavailable", "agent.operation_asr_unavailable")
-        audio = _audio(session, int(item.audio_id))
-        if not Path(audio.file_path).is_file():
-            raise ServiceError(409, "Audio file is missing", "agent.operation_audio_missing", {"audio_id": audio.id})
-        audio.transcript_status = "pending"
-        audio.updated_at = now_iso()
-        session.add(audio)
-        session.add(AITask(audio_id=int(audio.id), task_type="transcribe", status="pending", input_payload=_json(asr_payload), updated_at=now_iso()))
+        stage_transcription(session, int(item.audio_id), asr_payload)
     else:
         raise ServiceError(400, "Unsupported operation item", "agent.operation_restricted")
 
 
-def approve_and_execute(session: Session, plan_id: int, fingerprint: str) -> dict[str, Any]:
+def _claim_plan(
+    session: Session, plan_id: int, *, fingerprint: str | None = None,
+) -> AgentOperationPlan:
+    # The first statement takes the SQLite writer lock. Keep it until the
+    # decision, mutations and audit records have committed together.
+    statement = update(AgentOperationPlan).where(
+        AgentOperationPlan.id == plan_id,
+        AgentOperationPlan.status == "awaiting_approval",
+    )
+    timestamp = now_iso()
+    if fingerprint is None:
+        statement = statement.values(status="rejected", updated_at=timestamp)
+    else:
+        statement = statement.where(AgentOperationPlan.fingerprint == fingerprint).values(
+            status="executing", approved_at=timestamp, updated_at=timestamp,
+        )
+    claimed = session.execute(statement.execution_options(synchronize_session=False))
+    session.expire_all()
     plan = session.get(AgentOperationPlan, plan_id)
     if not plan:
         raise ServiceError(404, "Agent operation plan not found", "agent.operation_plan_not_found")
-    if plan.status != "awaiting_approval":
-        raise ServiceError(409, "This operation approval has already been consumed", "agent.operation_approval_replayed")
-    if plan.fingerprint != fingerprint:
+    if claimed.rowcount != 1:
+        if fingerprint is None:
+            raise ServiceError(409, "Operation plan is no longer awaiting approval", "agent.operation_not_pending")
+        if plan.status != "awaiting_approval":
+            raise ServiceError(409, "This operation approval has already been consumed", "agent.operation_approval_replayed")
         raise ServiceError(409, "Operation plan changed before approval", "agent.operation_fingerprint_mismatch")
-    items = list(session.exec(select(AgentOperationItem).where(AgentOperationItem.plan_id == plan_id).order_by(AgentOperationItem.item_index)).all())
-    stale = [item.item_index for item in items if _current_before(session, item) != _loads(item.before_json)]
-    if stale:
-        raise ServiceError(409, "Operation plan is stale and must be regenerated", "agent.operation_target_stale", {"items": stale})
+    return plan
 
-    needs_asr = any(item.tool_name == "queue_transcription" for item in items)
-    asr_payload = build_asr_task_payload(session) if needs_asr else None
-    if asr_payload and asr_payload["asr"]["provider"] == ASR_PROVIDER_FASTER_WHISPER and not is_whisper_companion_available():
-        raise ServiceError(409, "Whisper component is not installed", "agent.operation_asr_unavailable")
-    timestamp = now_iso()
+
+def approve_and_execute(session: Session, plan_id: int, fingerprint: str) -> dict[str, Any]:
     try:
-        plan.status = "executing"
-        plan.approved_at = timestamp
-        plan.updated_at = timestamp
-        session.add(plan)
-        _audit(session, plan_id, "approved", {"fingerprint": fingerprint})
-        for item in items:
-            _apply_item(session, item, asr_payload)
-            item.status = "done"
-            item.updated_at = timestamp
-            session.add(item)
-        plan.status = "done"
-        plan.executed_at = now_iso()
-        plan.updated_at = plan.executed_at
-        session.add(plan)
-        _audit(session, plan_id, "executed", {"item_count": len(items), "failure_policy": "atomic"})
-        session.commit()
-    except Exception as error:
+        plan = _claim_plan(session, plan_id, fingerprint=fingerprint)
+        items = list(session.exec(
+            select(AgentOperationItem)
+            .where(AgentOperationItem.plan_id == plan_id)
+            .order_by(AgentOperationItem.item_index)
+        ).all())
+        stale = [item.item_index for item in items if _current_before(session, item) != _loads(item.before_json)]
+        if stale:
+            raise ServiceError(409, "Operation plan is stale and must be regenerated", "agent.operation_target_stale", {"items": stale})
+        needs_asr = any(item.tool_name == "queue_transcription" for item in items)
+        asr_payload = validated_payload(session) if needs_asr else None
+    except Exception:
         session.rollback()
-        failed = session.get(AgentOperationPlan, plan_id)
-        if failed:
-            failed.status = "failed"
-            failed.error_message = (
-                error.detail
-                if isinstance(error, ServiceError)
-                else "Atomic operation plan failed"
-            )
-            failed.updated_at = now_iso()
-            session.add(failed)
-            _audit(session, plan_id, "failed", {"error": failed.error_message})
-            session.commit()
+        raise
+
+    _audit(session, plan_id, "approved", {"fingerprint": fingerprint})
+    try:
+        # A failed item rolls back all business changes without releasing the
+        # claim to another approver between rollback and the failure audit.
+        with session.begin_nested():
+            for item in items:
+                _apply_item(session, item, asr_payload)
+                item.status = "done"
+                item.updated_at = now_iso()
+                session.add(item)
+    except Exception as error:
+        plan.status = "failed"
+        plan.error_message = error.detail if isinstance(error, ServiceError) else "Atomic operation plan failed"
+        plan.updated_at = now_iso()
+        _audit(session, plan_id, "failed", {"error": plan.error_message})
+        session.commit()
         if isinstance(error, ServiceError):
             raise
         raise ServiceError(409, "Atomic operation plan failed", "agent.operation_failed") from error
+
+    plan.status = "done"
+    plan.executed_at = now_iso()
+    plan.updated_at = plan.executed_at
+    _audit(session, plan_id, "executed", {"item_count": len(items), "failure_policy": "atomic"})
+    session.commit()
     return get_plan(session, plan_id)
 
 
 def reject_plan(session: Session, plan_id: int) -> dict[str, Any]:
-    plan = session.get(AgentOperationPlan, plan_id)
-    if not plan:
-        raise ServiceError(404, "Agent operation plan not found", "agent.operation_plan_not_found")
-    if plan.status != "awaiting_approval":
-        raise ServiceError(409, "Operation plan is no longer awaiting approval", "agent.operation_not_pending")
-    plan.status = "rejected"
-    plan.updated_at = now_iso()
-    session.add(plan)
-    _audit(session, plan_id, "rejected", {})
-    session.commit()
+    try:
+        _claim_plan(session, plan_id)
+        _audit(session, plan_id, "rejected", {})
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
     return get_plan(session, plan_id)

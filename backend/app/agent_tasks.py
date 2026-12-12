@@ -25,6 +25,8 @@ from .tool_registry import DEFAULT_TOOL_REGISTRY, ToolContext
 from .worker_supervisor import run_supervised_loop
 
 
+NO_EVIDENCE_ANSWER = "在当前限定范围内没有找到足以回答这个问题的证据。你可以换一个更具体的关键词，或检查音频是否已有转写。"
+
 logger = get_logger(__name__)
 _agent_worker_started = False
 _agent_worker_task: asyncio.Task[None] | None = None
@@ -376,7 +378,7 @@ async def execute_agent_run(run_id: int) -> None:
     else:
         answer = _sanitize_answer_citations(str(model_message.get("content") or ""), sources)
         if not sources:
-            answer = "在当前限定范围内没有找到足以回答这个问题的证据。你可以换一个更具体的关键词，或检查音频是否已有转写。"
+            answer = NO_EVIDENCE_ANSWER
         elif not answer:
             raise ServiceError(502, "LLM returned an empty answer", "agent.empty_answer")
         elif not any(f"[{source['label']}]" in answer for source in sources):

@@ -86,12 +86,21 @@ uv sync --locked --extra asr
 
 ## 任务一直处于 running
 
-正常启动时，backend 会恢复持久化任务状态：异常中断的 running 任务会标为 failed，
-`cancel_requested` 会标为 canceled；整理 Run 的执行中阶段会标为 interrupted。随后可在
-活动中心查看错误并显式重试。
+启动恢复 AI/ASR 任务时，如果本次输出指向已完成的当前转写修订，或包含本次分析描述，
+任务会恢复为 `done`。仅有旧结果不算本次完成。否则，`running` 转为 `failed`，
+`cancel_requested` 转为 `canceled`。整理 Run 的执行中阶段会标为中断。
+先在活动中心核对结果，再按需重试，避免重复调用服务商。
 
 如果状态没有恢复，先确认是否存在第二个 backend 进程或数据库被其他实例占用，再正常
 关闭多余实例；不要删除数据库、WAL 或任务记录。
+
+## 恢复中断
+
+保留整个数据目录，包括 `backups/`、`pending-database-restore.json` 以及 SQLite 的附属文件。
+使用同一兼容版本和数据目录重启，应用会从记录的阶段（`prepared`、`switched` 或 `rollback`）
+继续处理。到“维护”查看结果。预检失败（`failed`）时原库未被替换，`rolled_back` 表示已换回
+安全快照。若出现 `rollback_failed` 或无法安全继续启动，请停止服务，保留两份副本，
+检查权限、可用空间和本机日志后再重试。请勿手动删除待恢复请求或覆盖安全快照。
 
 ## uv 缓存不可写
 

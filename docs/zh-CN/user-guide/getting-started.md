@@ -2,6 +2,9 @@
 
 [用户指南](README.md) · [中文文档首页](../README.md) · [English](../../en/user-guide/getting-started.md) · 简体中文
 
+> 本页适用于 Lite 2.0.0 源码候选版。下载前请确认发布标签。v1.0.0 的 Lite 压缩包沿用相同的
+> 文件名，但不支持 `--stop` 和 `--mcp`。若发布页还没有 v2，请[从源码启动](../contributing/building.md#browser-lite)。
+
 Audux Lite 在本机启动服务，通过浏览器使用。请从 [GitHub Releases](https://github.com/luke-tangh/audux/releases)
 下载[适合本机平台](../reference/compatibility.md)的 Lite ZIP，根据同一版本的 `SHA256SUMS`
 校验文件。运行打包版无需安装 Python 或 Node.js。Windows 和 macOS 可能显示未知发布者警告。
@@ -113,13 +116,14 @@ npm run dev
 2. Audux 创建媒体库并在后台扫描；首批结果出现后即可浏览和播放。
 3. 在设置中按需安装 Whisper companion 或配置外部 ASR / LLM。
 4. 使用 Tag、Playlist、保存视图和批量操作整理资料库。
-5. 在维护设置中创建数据库快照；快照不包含原始音频。
+5. 在维护设置中创建数据库快照。快照可能含 API 密钥，请妥善保管，原始音频需另行备份。
 
 Audux 只读取媒体库中的原始音频。移除媒体库目录、Playlist 或应用本身，不应删除或修改
 原始文件。
 
 ## 下一步
 
+- [修订转写、审批变更与迁移资料库](workflows.md)
 - Provider 和 MCP：[AI、ASR 与 MCP 配置](configuration.md)
 - 数据位置、备份和隐私：[数据与安全](data-and-security.md)
 - 常见启动问题：[故障排查](troubleshooting.md)

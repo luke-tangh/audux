@@ -60,6 +60,48 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         assert payload["items"][0]["revision_id"] == allowed_revision["transcript"]["id"]
         assert payload["items"][0]["start_seconds"] == 2.0
 
+    def test_outside_exact_match_does_not_suppress_scoped_cjk_substring(self):
+        root = self.add_library_root(self.root_path / "library")
+        first = self.add_audio(self.root_path / "library" / "A.mp3", root_id=root.id)
+        other = self.add_audio(self.root_path / "library" / "B.mp3", root_id=root.id)
+        self._add_transcript(first.id, "这是线性代数课程")
+        for add_outside_match in (False, True):
+            if add_outside_match:
+                self._add_transcript(other.id, "线性代数")
+            response = self.client.post(
+                "/search/segments",
+                headers=self.auth_headers(include_client=True),
+                json={"query": "线性代数", "scope": {"kind": "audio", "audio_id": first.id}, "limit": 1},
+            )
+            assert [row["audio_id"] for row in response.json()["items"]] == [first.id]
+
+    def test_repeated_metadata_hits_do_not_exhaust_the_result_window(self):
+        root = self.add_library_root(self.root_path / "library")
+        headers = self.auth_headers(include_client=True)
+        audios = [
+            self.add_audio(self.root_path / "library" / f"lecture-{index}.mp3", root_id=root.id)
+            for index in range(2)
+        ]
+        for audio in audios:
+            response = self.client.post(
+                f"/audio-items/{audio.id}/transcript",
+                headers=headers,
+                json={
+                    "full_text": "segment " * 5,
+                    "source_type": "manual",
+                    "segments": [
+                        {"segment_index": i, "start_seconds": i, "end_seconds": i + 1, "text": "segment"}
+                        for i in range(5)
+                    ],
+                },
+            )
+            assert response.status_code == 200, response.text
+        result = self.client.post(
+            "/search/segments", headers=headers,
+            json={"scope": {"kind": "library"}, "query": "lecture", "limit": 2},
+        )
+        assert {row["audio_id"] for row in result.json()["items"]} == {audio.id for audio in audios}
+
     def test_all_dynamic_scope_kinds_share_saved_view_and_root_filters(self):
         root = self.add_library_root(self.root_path / "library")
         included = self.add_audio(self.root_path / "library" / "included.mp3", root_id=root.id)
