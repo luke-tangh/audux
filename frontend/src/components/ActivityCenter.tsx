@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../preferences";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -62,7 +63,7 @@ function defaultPosition(): Position {
 function storedPosition(): Position {
   if (typeof window === "undefined") return defaultPosition();
   try {
-    const saved = JSON.parse(window.localStorage.getItem(POSITION_STORAGE_KEY) || "null") as Partial<Position> | null;
+    const saved = JSON.parse(preferenceStorage.getItem(POSITION_STORAGE_KEY) || "null") as Partial<Position> | null;
     if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
       return dockPosition({ x: saved.x as number, y: saved.y as number });
     }
@@ -191,7 +192,7 @@ export default function ActivityCenter({ onActivityChanged, notify }: Props) {
       setPosition(next);
       suppressClickRef.current = true;
       try {
-        window.localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(next));
+        preferenceStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(next));
       } catch {
         // Dragging remains useful even if preferences cannot be persisted.
       }

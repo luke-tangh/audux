@@ -19,8 +19,7 @@ curl http://127.0.0.1:8765/library-roots \
   -H "X-Audux-Token: <token>"
 ```
 
-Mutating methods also require `X-Audux-Client: audux`. A Tauri backend may not use port `8765`;
-inspect its actual backend base URL instead of hardcoding the development default.
+Mutating methods also require `X-Audux-Client: audux`. Use the actual URL printed by Lite. The examples use the development port.
 
 If startup reports `Failed to initialize local API token`, the backend stops safely. Confirm that
 `~/.audux/` is writable and `local_api_token` is readable and can be restricted to the current
@@ -34,8 +33,8 @@ From the repository root:
 uv run --locked python backend/run.py
 ```
 
-Check `http://127.0.0.1:8765/health`. Set `AUDUX_API_PORT` after a port conflict; the Tauri backend
-binds a free port atomically.
+In development, check `http://127.0.0.1:8765/health`. Lite selects a free port automatically.
+If you specified a busy port with `--port`, remove the option and try again.
 
 An incompatible schema without a migration is intentionally rejected without modification. Use a
 compatible application version or matching snapshot; do not delete the database. See

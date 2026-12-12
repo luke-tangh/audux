@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from io import TextIOWrapper
 from typing import Any, TextIO
 
 from sqlmodel import Session
@@ -269,6 +270,11 @@ class AuduxMcpServer:
 
 
 def serve_stdio(input_stream: TextIO = sys.stdin, output_stream: TextIO = sys.stdout) -> None:
+    # MCP uses UTF-8 even when redirected pipes inherit a Windows code page.
+    if input_stream is sys.stdin and isinstance(input_stream, TextIOWrapper):
+        input_stream.reconfigure(encoding="utf-8")
+    if output_stream is sys.stdout and isinstance(output_stream, TextIOWrapper):
+        output_stream.reconfigure(encoding="utf-8", newline="\n")
     db.create_db_and_tables()
     with Session(db.engine) as session:
         library_ids = resolve_scope(session, AgentScope(kind="library")).audio_ids

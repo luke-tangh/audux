@@ -339,6 +339,27 @@ class TestDatabaseBackupService:
         result = json.loads(backup_service.RESTORE_RESULT_PATH.read_text())
         assert result["status"] == "succeeded"
 
+    def test_pending_restore_preserves_an_incompatible_live_database(self):
+        self.set_value("snapshot")
+        backup = self.create_backup()
+        self.set_value("current")
+        with Session(self.engine) as session:
+            pending = backup_service.schedule_database_restore(session, backup["id"])
+        with self.engine.begin() as connection:
+            connection.execute(text("UPDATE app_schema SET version = version + 1"))
+        self.engine.dispose()
+        paths = [
+            self.db_path,
+            self.backups_dir / pending["safety_snapshot_id"],
+            backup_service.PENDING_RESTORE_PATH,
+        ]
+        original = [path.read_bytes() for path in paths]
+
+        with pytest.raises(RuntimeError, match="is not supported"):
+            backup_service.initialize_database_with_pending_restore()
+
+        assert [path.read_bytes() for path in paths] == original
+
     def test_failed_restored_database_initialization_rolls_back_current_data(
         self,
         monkeypatch: pytest.MonkeyPatch,

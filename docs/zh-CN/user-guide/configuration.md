@@ -17,7 +17,7 @@ asr.compute_type = int8
 asr.beam_size = 5
 ```
 
-桌面主程序不内置 faster-whisper、CTranslate2 或 PyAV。请在“设置 → ASR”下载当前平台的
+Lite 主程序不内置 faster-whisper、CTranslate2 或 PyAV。请在“设置 → ASR”下载当前平台的
 Whisper companion；下载前会用应用内置 Ed25519 公钥验证 manifest 签名，再校验 ZIP 与
 可执行文件的版本、平台、大小和 SHA-256。`small`、`medium`、
 `large-v3` 等模型权重在首次转写时下载到
@@ -100,7 +100,7 @@ Forced Aligner 返回时间戳；MiMo-V2.5-ASR 可用 `preferred` 或 `off` 接�
 ### 长音频切片与格式化
 
 外部 ASR 切片默认关闭。启用后，系统必须能从 `PATH` 找到 `ffmpeg` 和 `ffprobe`。
-Silero VAD 模型与 ONNX Runtime CPU runtime 已包含在 backend sidecar 中，无需另装 Torch、
+Silero VAD 模型与 ONNX Runtime CPU runtime 已包含在 Lite 主程序 中，无需另装 Torch、
 CUDA 或 VAD 模型。
 
 - FFmpeg 流式输出 16 kHz 单声道 PCM，VAD 不把整段音频一次性载入内存。
@@ -142,24 +142,20 @@ llm.allow_remote_endpoint
 
 ## 只读 MCP Server
 
-v1.0 的 backend 可作为 stdio MCP Server 启动，复用应用内 Tool Registry，只暴露受限的
-list、search、get 和 statistics 类只读工具：
+在 MCP 客户端中将命令设为解压后的 `audux-lite`（Windows 为 `audux-lite.exe`）的完整路径，
+参数设为 `["--mcp"]`。此模式只通过标准输入输出通信，不打开浏览器或监听 HTTP 端口。
+服务复用应用内 Tool Registry，仅提供受限的 list、search、get 和 statistics 类只读工具。
+
+从仓库根目录运行源码入口也无需构建前端。
 
 ```bash
-cd backend
-uv run --locked python run.py --mcp
-```
-
-发布 sidecar 使用同一入口：
-
-```bash
-audux-backend-<target-triple> --mcp
+uv run --locked python backend/run_browser_lite.py --mcp
 ```
 
 可通过环境变量进一步限定该进程能看到的音频 ID：
 
 ```bash
-AUDUX_MCP_AUDIO_IDS=1,2 audux-backend-<target-triple> --mcp
+AUDUX_MCP_AUDIO_IDS=1,2 ./audux-lite --mcp
 ```
 
 stdio 专用于 JSON-RPC，MCP 不暴露写工具、API Key、本地 API Token、日志、绝对路径或

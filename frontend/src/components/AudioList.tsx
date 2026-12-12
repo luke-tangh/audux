@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../preferences";
 import { useState } from "react";
 import { api } from "../api";
 import type { AudioItem } from "../types";
@@ -309,7 +310,7 @@ export default function AudioList({
   const [draggedPlaylistItemId, setDraggedPlaylistItemId] = useState<number | null>(null);
   const [density, setDensity] = useState<"compact" | "comfortable">(() => {
     try {
-      const storedDensity = window.localStorage.getItem(
+      const storedDensity = preferenceStorage.getItem(
         "audux-list-density"
       );
       if (storedDensity === "comfortable" || storedDensity === "compact") {
@@ -350,7 +351,7 @@ export default function AudioList({
     const nextDensity = density === "compact" ? "comfortable" : "compact";
     setDensity(nextDensity);
     try {
-      window.localStorage.setItem("audux-list-density", nextDensity);
+      preferenceStorage.setItem("audux-list-density", nextDensity);
     } catch {
       // The visual preference remains active for this session when storage is unavailable.
     }

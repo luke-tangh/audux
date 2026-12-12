@@ -207,7 +207,6 @@ export default function SettingsPanel({
             scanResult={library.scanResult}
             playlists={library.playlists}
             onPathChange={library.setPath}
-            onChooseFolder={library.chooseFolder}
             onAddRoot={library.addRoot}
             onToggleRoot={library.toggleRoot}
             onRemoveRoot={library.removeRoot}

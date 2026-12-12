@@ -7,4 +7,4 @@
 
 Historical material helps trace decisions but does not define the current schema, API, or product
 contract. Use the code, tests, [product roadmap](../project/roadmap.md), and
-[v1 compatibility contract](../reference/compatibility.md) for current behavior.
+[v2 compatibility contract](../reference/compatibility.md) for current behavior.

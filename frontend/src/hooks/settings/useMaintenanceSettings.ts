@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 
 import { api } from "../../api";
 import { useDialog } from "../../components/dialog/UnifiedDialog";
-import { restartApplication } from "../../tauri";
 import type { DatabaseBackup, DatabaseRestoreStatus, Tag } from "../../types";
 import type { ToastType } from "../useToast";
 
@@ -282,7 +281,7 @@ export function useMaintenanceSettings({
           organizationRuns: preflight.active_organization_runs
         }),
         details: t("settings.backup.restoreDetails"),
-        confirmLabel: t("settings.backup.restoreConfirm"),
+        confirmLabel: t("settings.backup.scheduleRestore"),
         cancelLabel: t("common.actions.cancel"),
         tone: "danger",
         destructive: true
@@ -290,14 +289,12 @@ export function useMaintenanceSettings({
       if (!ok) return;
       await api.scheduleDatabaseRestore(backup.id);
       await loadBackups();
-      if (!(await restartApplication())) {
-        await dialog.alert({
-          title: t("settings.backup.restartTitle"),
-          message: t("settings.backup.restartManual"),
-          confirmLabel: t("common.dialog.acknowledge"),
-          tone: "warning"
-        });
-      }
+      await dialog.alert({
+        title: t("settings.backup.restartTitle"),
+        message: t("settings.backup.restartManual"),
+        confirmLabel: t("common.dialog.acknowledge"),
+        tone: "warning"
+      });
     } catch (error) {
       notify?.(error instanceof Error ? error.message : String(error), "error");
     } finally {

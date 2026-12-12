@@ -8,23 +8,19 @@ import OnboardingWizard from "./OnboardingWizard";
 const mocks = vi.hoisted(() => ({
   importLibraryRoot: vi.fn(),
   listActivities: vi.fn(),
-  pickAudioFolder: vi.fn()
+  litePickerStatus: vi.fn().mockResolvedValue({ available: false }),
+  pickLitePath: vi.fn()
 }));
 
-vi.mock("../api", () => ({
-  api: {
-    importLibraryRoot: mocks.importLibraryRoot,
-    listActivities: mocks.listActivities
-  }
-}));
-
-vi.mock("../tauri", () => ({
-  pickAudioFolder: mocks.pickAudioFolder
-}));
+vi.mock("../api", () => ({ api: mocks }));
+vi.mock("../runtime", () => ({ BROWSER_LITE_MODE: true }));
 
 describe("OnboardingWizard", () => {
-  it("chooses a folder and starts an immediate background scan", async () => {
-    mocks.pickAudioFolder.mockResolvedValue("/audio/interviews");
+  it.each([true, false])("imports an audio folder (picker available: %s)", async (native) => {
+    mocks.litePickerStatus.mockResolvedValue({ available: native });
+    mocks.pickLitePath.mockClear();
+    mocks.importLibraryRoot.mockClear();
+    mocks.pickLitePath.mockResolvedValue({ path: "/audio/interviews" });
     mocks.importLibraryRoot.mockResolvedValue({
       root: {
         id: 4,
@@ -58,12 +54,16 @@ describe("OnboardingWizard", () => {
       </LocaleProvider>
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /选择文件夹|Choose folder/ }));
-    await waitFor(() =>
-      expect(screen.getByLabelText(/音频文件夹|Audio folder/)).toHaveValue(
-        "/audio/interviews"
-      )
-    );
+    const buttonName = { name: /选择文件夹|Choose folder/ };
+    const path = screen.getByLabelText(/音频文件夹|Audio folder/);
+    if (native) {
+      fireEvent.click(await screen.findByRole("button", buttonName));
+      await waitFor(() => expect(path).toHaveValue("/audio/interviews"));
+    } else {
+      expect(screen.queryByRole("button", buttonName)).toBeNull();
+      fireEvent.change(path, { target: { value: " /audio/interviews " } });
+      expect(mocks.pickLitePath).not.toHaveBeenCalled();
+    }
     fireEvent.click(
       screen.getByRole("button", { name: /导入.*扫描|start scanning/i })
     );

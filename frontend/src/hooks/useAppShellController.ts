@@ -1,13 +1,9 @@
+import { preferenceStorage } from "../preferences";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AudioItem } from "../types";
 import { useDialog } from "../components/dialog/UnifiedDialog";
-import {
-  confirmApplicationClose,
-  listenForApplicationCloseRequest,
-  setApplicationCloseGuard
-} from "../tauri";
 import type { ViewMode } from "./library/types";
 
 type Params = {
@@ -41,14 +37,13 @@ export function useAppShellController({
   const [inspectorDirty, setInspectorDirty] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const settingsBeforeLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
-  const closeRequestInFlightRef = useRef(false);
   const [compactNavigation, setCompactNavigation] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(max-width: 860px)").matches
   );
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     typeof window !== "undefined" &&
-      window.localStorage.getItem("audux.sidebar.collapsed") === "true"
+      preferenceStorage.getItem("audux.sidebar.collapsed") === "true"
   );
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
@@ -61,7 +56,6 @@ export function useAppShellController({
 
   useEffect(() => {
     if (!inspectorDirty && !settingsDirty) return;
-    if ("__TAURI_INTERNALS__" in window) return;
     const preventWindowClose = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
@@ -69,47 +63,6 @@ export function useAppShellController({
     window.addEventListener("beforeunload", preventWindowClose);
     return () => window.removeEventListener("beforeunload", preventWindowClose);
   }, [inspectorDirty, settingsDirty]);
-
-  useEffect(() => {
-    void setApplicationCloseGuard(inspectorDirty || settingsDirty);
-  }, [inspectorDirty, settingsDirty]);
-
-  useEffect(() => () => {
-    void setApplicationCloseGuard(false);
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: () => void = () => undefined;
-
-    void listenForApplicationCloseRequest(async () => {
-      if (disposed || closeRequestInFlightRef.current) return;
-      closeRequestInFlightRef.current = true;
-      try {
-        if (settingsDirty) {
-          const prepareSettings = settingsBeforeLeaveRef.current;
-          if (!prepareSettings || !(await prepareSettings())) return;
-        }
-        if (inspectorDirty && !(await confirmDiscardInspectorChanges())) return;
-        setInspectorDirty(false);
-        setInspectorOpen(false);
-        await confirmApplicationClose();
-      } finally {
-        closeRequestInFlightRef.current = false;
-      }
-    }).then((disposeListener) => {
-      if (disposed) {
-        disposeListener();
-      } else {
-        unlisten = disposeListener;
-      }
-    }).catch(console.error);
-
-    return () => {
-      disposed = true;
-      unlisten();
-    };
-  }, [dialog, inspectorDirty, settingsDirty, t]);
 
   useEffect(() => {
     if (!inspectorOpen || !window.matchMedia("(max-width: 1040px)").matches) return;
@@ -135,7 +88,7 @@ export function useAppShellController({
   }, [activeSavedViewId, compactNavigation, selectedPlaylistId, selectedTag, view]);
 
   useEffect(() => {
-    window.localStorage.setItem("audux.sidebar.collapsed", String(sidebarCollapsed));
+    preferenceStorage.setItem("audux.sidebar.collapsed", String(sidebarCollapsed));
   }, [sidebarCollapsed]);
 
   useEffect(() => {

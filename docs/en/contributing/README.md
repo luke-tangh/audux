@@ -4,10 +4,9 @@
 
 1. [Development and testing](development.md): repository layers, dependencies, commands, and the
    validation matrix.
-2. [Build and release validation](building.md): backend sidecars, Whisper companion, browser-lite,
-   Tauri, signing, and internal build workflows.
-3. [v1 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
+2. [Build and release validation](building.md) covers Lite, the optional Whisper companion,
+   manifest signing and internal builds.
+3. [v2 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
    providers, MCP, archives, and long-running gates.
 
-Read the repository [`AGENTS.md`](../../../AGENTS.md) before changing code. Its data-safety,
-security, branch, verification, and delivery rules remain authoritative.
+Read the repository’s `AGENTS.md` when present. Use temporary data for tests and keep user libraries and credentials out of build artifacts.

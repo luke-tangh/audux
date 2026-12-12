@@ -147,8 +147,7 @@ def _sha256(path: Path) -> str:
 
 def _integrity_error(path: Path) -> str | None:
     try:
-        uri = f"file:{path.resolve().as_posix()}?mode=ro"
-        with closing(sqlite3.connect(uri, uri=True)) as connection:
+        with closing(db.open_readonly(path)) as connection:
             result = connection.execute("PRAGMA quick_check").fetchone()
     except (OSError, sqlite3.Error) as error:
         return str(error)
@@ -326,7 +325,7 @@ def prepare_application_update(
             active_health_tasks,
             active_agent_runs,
             active_organization_runs,
-        ) = _active_task_counts(session)
+        ) = active_task_counts(session)
         active_total = sum(
             (
                 active_ai_tasks,
@@ -422,7 +421,9 @@ def delete_database_backup(snapshot_id: str) -> dict[str, Any]:
         return {"ok": True, "id": snapshot_id}
 
 
-def _active_task_counts(session: Session) -> tuple[int, int, int, int, int]:
+def active_task_counts(
+    session: Session, *, include_review: bool = True
+) -> tuple[int, int, int, int, int]:
     ai_count = len(
         session.exec(select(AITask.id).where(AITask.status.in_(ACTIVE_STATUSES))).all()
     )
@@ -446,7 +447,9 @@ def _active_task_counts(session: Session) -> tuple[int, int, int, int, int]:
     organization_count = len(
         session.exec(
             select(OrganizationRun.id).where(
-                OrganizationRun.status.in_(ACTIVE_STATUSES | {"awaiting_review"})
+                OrganizationRun.status.in_(
+                    ACTIVE_STATUSES | {"awaiting_review"} if include_review else ACTIVE_STATUSES
+                )
             )
         ).all()
     )
@@ -472,7 +475,7 @@ def restore_preflight(session: Session, snapshot_id: str) -> dict[str, Any]:
         active_health_tasks,
         active_agent_runs,
         active_organization_runs,
-    ) = _active_task_counts(session)
+    ) = active_task_counts(session)
 
     blockers: list[dict[str, Any]] = []
     if backup["integrity_status"] != "valid":
@@ -654,6 +657,10 @@ def initialize_database_with_pending_restore() -> None:
     if request is None:
         db.create_db_and_tables()
         return
+
+    # A pending restore from another build must not replace an incompatible
+    # live library or consume the request before the matching build can open it.
+    db.require_compatible_database(db.DB_PATH)
 
     try:
         if request.get("schema_version") != 1:

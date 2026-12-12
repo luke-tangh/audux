@@ -85,7 +85,7 @@ def _install_sensitive_filter_on_existing_handlers(
 ):
     # Uvicorn may install handlers on these loggers before FastAPI imports
     # app.main and calls setup_logging(). Attach the same redaction filter to
-    # them so access_token / Authorization values are not printed to sidecar
+    # them so access_token / Authorization values are not printed to
     # stdout/stderr or inherited logs.
     for logger_name in ["", "uvicorn", "uvicorn.error", "uvicorn.access"]:
         target_logger = logging.getLogger(logger_name)

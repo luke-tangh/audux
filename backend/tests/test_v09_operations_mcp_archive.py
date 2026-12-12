@@ -309,33 +309,49 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             assert "resultType" not in legacy_list["result"]
             assert legacy_list["result"]["tools"]
 
-    def test_real_stdio_mcp_seam(self, tmp_path: Path):
+    @pytest.mark.parametrize("entrypoint", ["run.py", "run_browser_lite.py"])
+    def test_real_stdio_mcp_seam(self, tmp_path: Path, entrypoint: str):
         repository_root = Path(__file__).resolve().parents[2]
-        requests = "\n".join(
-            [
-                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "audux-test", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": {}}}}),
-                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "audux-test", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": {}}}}),
-                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": {"name": "audux-test", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": {}}}}),
-            ]
-        ) + "\n"
+        metadata = {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "audux-test", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        requests = "".join(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": {"_meta": metadata},
+                },
+                ensure_ascii=False,
+            ) + "\n"
+            for request_id, method in [(1, "server/discover"), (2, "tools/list"), ("中文", "ping")]
+        )
         environment = dict(os.environ)
         environment["HOME"] = str(tmp_path / "mcp-home")
+        environment["AUDUX_DATA_DIR"] = str(tmp_path / "mcp-data")
+        environment["AUDUX_BROWSER_PORT"] = "invalid"
+        environment["PYTHONIOENCODING"] = "ascii"
         completed = subprocess.run(
-            [sys.executable, str(repository_root / "backend" / "run.py"), "--mcp"],
+            [sys.executable, str(repository_root / "backend" / entrypoint), "--mcp"],
             cwd=repository_root / "backend",
             env=environment,
             input=requests,
-            text=True,
+            encoding="utf-8",
             capture_output=True,
             timeout=15,
             check=True,
         )
         responses = [json.loads(line) for line in completed.stdout.splitlines()]
-        assert [row["id"] for row in responses] == [1, 2, 3]
+        assert [row["id"] for row in responses] == [1, 2, "中文"]
         assert responses[0]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "audux"
         assert responses[0]["result"]["supportedVersions"][0] == "2026-07-28"
-        assert not any(tool["name"].startswith("propose_") for tool in responses[1]["result"]["tools"])
+        tools = responses[1]["result"]["tools"]
+        assert tools and not any(tool["name"].startswith("propose_") for tool in tools)
         assert completed.stderr == ""
+        assert not (tmp_path / "mcp-data" / "local_api_token").exists()
 
     def test_archive_dry_run_import_and_diagnostic_are_credential_free(
         self,

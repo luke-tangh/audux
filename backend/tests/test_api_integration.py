@@ -49,10 +49,10 @@ class TestLocalApiSecurity(ApiIntegrationTest):
 
         allowed_origin = self.client.get(
             "/settings",
-            headers=self.auth_headers(origin="https://tauri.localhost"),
+            headers={**self.auth_headers(origin="http://127.0.0.1:8765"), "Host": "127.0.0.1:8765"},
         )
         assert allowed_origin.status_code == 200
-        assert allowed_origin.headers['access-control-allow-origin'] == 'https://tauri.localhost'
+        assert 'access-control-allow-origin' not in allowed_origin.headers
 
         attacker_origin = self.client.get(
             "/auth/token",
@@ -70,15 +70,16 @@ class TestLocalApiSecurity(ApiIntegrationTest):
             headers={
                 **self.auth_headers(
                     include_client=True,
-                    origin="https://tauri.localhost",
+                    origin="http://127.0.0.1:8765",
                 ),
+                "Host": "127.0.0.1:8765",
                 "Content-Length": str(MAX_REQUEST_BODY_BYTES + 1),
             },
             content=b"",
         )
         assert oversized.status_code == 413
         assert oversized.json()['detail']['code'] == 'request.body_too_large'
-        assert oversized.headers['access-control-allow-origin'] == 'https://tauri.localhost'
+        assert 'access-control-allow-origin' not in oversized.headers
 
         missing_unsafe_header = self.client.put(
             "/settings",

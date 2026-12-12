@@ -186,7 +186,10 @@ class TestDatabaseSchema:
                 "SELECT 1 FROM sqlite_master WHERE name = 'app_schema'"
             ).fetchone() is None
 
-    def test_different_schema_version_is_rejected_without_changes(self):
+    @pytest.mark.parametrize(
+        "version", [db.CURRENT_SCHEMA_VERSION - 1, db.CURRENT_SCHEMA_VERSION + 1]
+    )
+    def test_different_schema_version_is_rejected_without_changes(self, version):
         with sqlite3.connect(self.db_path) as connection:
             connection.execute("CREATE TABLE sentinel(value TEXT NOT NULL)")
             connection.execute(
@@ -200,7 +203,7 @@ class TestDatabaseSchema:
             )
             connection.execute(
                 "INSERT INTO app_schema VALUES (1, ?, '2026-01-01')",
-                (db.CURRENT_SCHEMA_VERSION + 1,),
+                (version,),
             )
             connection.execute("INSERT INTO sentinel VALUES ('untouched')")
 
@@ -216,6 +219,51 @@ class TestDatabaseSchema:
             assert connection.execute("SELECT value FROM sentinel").fetchone()[0] == (
                 "untouched"
             )
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [(1, 6), (2, 7)],
+            [(1, 6.5)],
+            [(1, None)],
+            [(2, 6)],
+        ],
+    )
+    def test_invalid_schema_marker_never_authorizes_initialization(self, rows):
+        with sqlite3.connect(self.db_path) as connection:
+            connection.execute("CREATE TABLE app_schema(id INTEGER PRIMARY KEY, version)")
+            connection.executemany("INSERT INTO app_schema VALUES (?, ?)", rows)
+        original = self.db_path.read_bytes()
+        with pytest.raises(RuntimeError, match="schema marker is invalid"):
+            db.create_db_and_tables()
+        assert self.db_path.read_bytes() == original
+
+    def test_migration_paths_preserve_uri_characters(self, tmp_path):
+        name = "资料库 #1 %23" + ("?copy" if db.os.name != "nt" else "")
+        runtime = tmp_path / name
+        environment = {**db.os.environ, db.APP_DATA_DIR_ENV: str(runtime)}
+        # Use a new interpreter so the engine and backup service see the configured path.
+        probe = """
+from sqlmodel import Session
+from app import db
+from app.services import backup_service
+
+db.create_db_and_tables()
+db.create_db_and_tables()
+with Session(db.engine) as session:
+    backup = backup_service.create_database_backup(session, "path test")
+    assert backup_service.restore_preflight(session, backup["id"])["ok"]
+"""
+        subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=Path(__file__).parents[1],
+            env=environment,
+            check=True,
+            timeout=30,
+        )
+        version = db._database_schema_version(runtime / "database.sqlite")
+        assert version == db.CURRENT_SCHEMA_VERSION
+        assert list(tmp_path.iterdir()) == [runtime]
 
     def test_backup_closes_connections_before_replacing_temporary_file(
         self,

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from build_whisper_manifest import build_manifest
 from release_artifacts import (
     CHECKSUMS_NAME,
     PLATFORMS,
@@ -22,29 +23,8 @@ def _write_zip(path: Path, files: dict[str, bytes]) -> None:
             bundle.writestr(name, content)
 
 
-def _write_platform_files(root: Path, platform: str, *, signed: bool) -> None:
+def _write_platform_files(root: Path, platform: str) -> None:
     spec = PLATFORMS[platform]
-    bundle_root = root / "frontend/src-tauri/target/release/bundle"
-    bundle_root.mkdir(parents=True, exist_ok=True)
-    bundle_names = {
-        "linux-x64": ("Audux.AppImage", "Audux.deb", "Audux.rpm"),
-        "windows-x64": ("Audux_1.0.0_x64-setup.exe",),
-        "macos-arm64": ("Audux_1.0.0_aarch64.dmg",),
-    }[platform]
-    for name in bundle_names:
-        (bundle_root / name).write_bytes(name.encode())
-
-    if signed:
-        updater_name = {
-            "linux-x64": "Audux.AppImage",
-            "windows-x64": "Audux_1.0.0_x64-setup.exe",
-            "macos-arm64": "Audux_1.0.0_arm64.app.tar.gz",
-        }[platform]
-        updater = bundle_root / updater_name
-        if not updater.exists():
-            updater.write_bytes(b"updater")
-        updater.with_name(f"{updater.name}.sig").write_text("signature", encoding="utf-8")
-
     browser = root / f"backend/dist/browser-lite/audux-lite-{spec.target}.zip"
     _write_zip(
         browser,
@@ -79,27 +59,26 @@ def _write_platform_files(root: Path, platform: str, *, signed: bool) -> None:
     descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
 
 
-def test_stage_platform_requires_and_validates_signed_assets(tmp_path: Path):
-    _write_platform_files(tmp_path, "windows-x64", signed=True)
-    output = tmp_path / "stage"
+@pytest.mark.parametrize("name", PLATFORMS)
+def test_stage_platform_includes_only_lite_and_whisper(tmp_path: Path, name: str):
+    _write_platform_files(tmp_path, name)
+    staged = stage_platform(name, tmp_path / "stage", repository_root=tmp_path)
+    target = PLATFORMS[name].target
+    assert {path.name for path in staged} == {
+        f"audux-lite-{target}.zip", f"audux-whisper-{target}.zip", f"whisper-component-{target}.json"
+    }
 
-    staged = stage_platform(
-        "windows-x64",
-        output,
-        signed=True,
-        repository_root=tmp_path,
-    )
 
-    names = {path.name for path in staged}
-    assert "Audux_1.0.0_x64-setup.exe" in names
-    assert "Audux_1.0.0_x64-setup.exe.sig" in names
-    assert "audux-lite-x86_64-pc-windows-msvc.zip" in names
-    assert "audux-whisper-x86_64-pc-windows-msvc.zip" in names
-    assert "whisper-component-x86_64-pc-windows-msvc.json" in names
+def test_missing_lite_license_is_rejected(tmp_path: Path):
+    _write_platform_files(tmp_path, "linux-x64")
+    archive = next((tmp_path / "backend/dist/browser-lite").glob("*.zip"))
+    _write_zip(archive, {"audux-lite": b"lite", "THIRD_PARTY_NOTICES.txt": b"notices"})
+    with pytest.raises(ValueError, match="Unexpected members"):
+        stage_platform("linux-x64", tmp_path / "stage", repository_root=tmp_path)
 
 
 def test_whisper_descriptor_rejects_modified_archive(tmp_path: Path):
-    _write_platform_files(tmp_path, "linux-x64", signed=False)
+    _write_platform_files(tmp_path, "linux-x64")
     descriptor = next(
         (tmp_path / "backend/dist/whisper-components").glob("whisper-component-*.json")
     )
@@ -114,11 +93,10 @@ def test_assemble_release_enforces_complete_set_and_checksums(tmp_path: Path):
     downloaded = tmp_path / "downloaded"
     for platform in PLATFORMS:
         platform_root = tmp_path / f"source-{platform}"
-        _write_platform_files(platform_root, platform, signed=True)
+        _write_platform_files(platform_root, platform)
         stage_platform(
             platform,
             downloaded / f"audux-{platform}",
-            signed=True,
             repository_root=platform_root,
         )
 
@@ -130,40 +108,8 @@ def test_assemble_release_enforces_complete_set_and_checksums(tmp_path: Path):
         for path in directory.iterdir()
         if not path.name.startswith("whisper-component-")
     }
-    updater_assets = {
-        "linux-x86_64": "Audux.AppImage",
-        "windows-x86_64": "Audux_1.0.0_x64-setup.exe",
-        "darwin-aarch64": "Audux_1.0.0_arm64.app.tar.gz",
-    }
-    (metadata / "latest.json").write_text(
-        json.dumps(
-            {
-                "version": "1.0.0",
-                "platforms": {
-                    target: {
-                        "url": f"https://example.test/{asset}",
-                        "signature": "signature",
-                    }
-                    for target, asset in updater_assets.items()
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    (metadata / "whisper-components.json").write_text(
-        json.dumps(
-            {
-                "app_version": "1.0.0",
-                "components": {
-                    spec.target: {
-                        "asset_name": f"audux-whisper-{spec.target}.zip",
-                    }
-                    for spec in PLATFORMS.values()
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    manifest = build_manifest(downloaded, "1.0.0")
+    (metadata / "whisper-components.json").write_text(json.dumps(manifest), encoding="utf-8")
     (metadata / "whisper-components.json.sig").write_text("signature", encoding="utf-8")
 
     output = tmp_path / "release"
@@ -174,10 +120,21 @@ def test_assemble_release_enforces_complete_set_and_checksums(tmp_path: Path):
         version="1.0.0",
     )
 
-    assert CHECKSUMS_NAME in {path.name for path in assembled}
-    assert output_names <= {path.name for path in assembled}
+    assert {path.name for path in assembled} == output_names | {
+        CHECKSUMS_NAME, "whisper-components.json", "whisper-components.json.sig"
+    }
+    assert len(assembled) == 9
     verify_checksums(output)
 
     next(path for path in output.iterdir() if path.name != CHECKSUMS_NAME).write_bytes(b"tampered")
     with pytest.raises(ValueError, match="checksum mismatch"):
         verify_checksums(output)
+
+    manifest["components"][PLATFORMS["linux-x64"].target]["archive_sha256"] = "0" * 64
+    (metadata / "whisper-components.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match the staged archives"):
+        assemble_release(downloaded, metadata, tmp_path / "mismatch", version="1.0.0")
+
+    (downloaded / "audux-linux-x64" / "unexpected.bin").write_bytes(b"stale")
+    with pytest.raises(ValueError, match="Unexpected staged assets"):
+        assemble_release(downloaded, metadata, tmp_path / "extra", version="1.0.0")

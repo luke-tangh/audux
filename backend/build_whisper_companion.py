@@ -6,13 +6,13 @@ import sys
 import zipfile
 from pathlib import Path
 
-from build_backend import (
+from app.platform_target import target_triple
+from build_support import (
     ensure_pyinstaller_available,
     exe_suffix,
     module_available,
     prepare_python_notices,
     PROJECT_LICENSE_PATH,
-    tauri_target_triple,
 )
 
 
@@ -58,7 +58,7 @@ def main() -> None:
             "uv sync --locked --extra asr --group build"
         )
 
-    target = tauri_target_triple()
+    target = target_triple()
     executable_name = f"audux-whisper{exe_suffix()}"
     command = build_command("audux-whisper")
     notices_file = prepare_python_notices()

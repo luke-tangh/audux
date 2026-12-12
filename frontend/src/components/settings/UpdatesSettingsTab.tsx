@@ -1,107 +1,72 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../../api";
+import type { LiteUpdate } from "../../api/settingsApi";
+import { BROWSER_LITE_MODE } from "../../runtime";
+import { flushPreferences } from "../../preferences";
 import { toErrorMessage } from "../../i18n/errors";
-import {
-  checkApplicationUpdate,
-  downloadApplicationUpdate,
-  getCurrentApplicationVersion,
-  installApplicationUpdate,
-  isApplicationUpdaterConfigured,
-  isTauriRuntime,
-  type ApplicationUpdateInfo,
-  type ApplicationUpdateProgress
-} from "../../tauri";
+import packageMetadata from "../../../package.json";
 import { Button, MaterialIcon, PanelCard } from "../ui";
 
-type UpdateStatus =
-  | "idle"
-  | "checking"
-  | "current"
-  | "available"
-  | "downloading"
-  | "preparing"
-  | "installing"
-  | "failed";
+type UpdateStatus = "idle" | "checking" | "current" | "available" | "preparing" | "prepared" | "failed";
 
-const RELEASES_URL = "https://github.com/luke-tangh/audux/releases/latest";
+const RELEASES_URL = "https://github.com/luke-tangh/audux/releases";
 
 export default function UpdatesSettingsTab() {
   const { t } = useTranslation();
-  const [desktop, setDesktop] = useState<boolean | null>(null);
-  const [updaterConfigured, setUpdaterConfigured] = useState<boolean | null>(null);
-  const [currentVersion, setCurrentVersion] = useState("");
-  const [update, setUpdate] = useState<ApplicationUpdateInfo | null>(null);
+  const [liteUpdate, setLiteUpdate] = useState<LiteUpdate | null>(null);
   const [status, setStatus] = useState<UpdateStatus>("idle");
-  const [progress, setProgress] = useState<ApplicationUpdateProgress>({
-    downloadedBytes: 0,
-    totalBytes: null
-  });
   const [backupName, setBackupName] = useState("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    Promise.all([
-      isTauriRuntime(),
-      getCurrentApplicationVersion(),
-      isApplicationUpdaterConfigured()
-    ])
-      .then(([isDesktop, version, isUpdaterConfigured]) => {
-        setDesktop(isDesktop);
-        setUpdaterConfigured(isUpdaterConfigured);
-        setCurrentVersion(version);
-      })
-      .catch((reason) => {
-        setDesktop(false);
-        setError(toErrorMessage(reason));
-      });
-  }, []);
+  const busy = status === "checking" || status === "preparing";
 
   async function checkForUpdate() {
-    if (!desktop || status === "checking") return;
+    if (busy) return;
     setStatus("checking");
     setError("");
     setBackupName("");
+    setLiteUpdate(null);
     try {
-      const available = await checkApplicationUpdate();
-      setUpdate(available);
-      setStatus(available ? "available" : "current");
-    } catch (reason) {
+      const release = await api.checkLiteUpdate();
+      setLiteUpdate(release);
+      setStatus(release.available ? "available" : "current");
+    } catch {
       setStatus("failed");
-      setError(toErrorMessage(reason));
+      setError(t("errors.lite.update_check_failed"));
     }
   }
 
-  async function installUpdate() {
-    if (!update || status !== "available") return;
-    setStatus("downloading");
+  async function prepareLiteUpdate() {
+    if (!liteUpdate?.available || !liteUpdate.archive_name || busy) return;
+    setStatus("preparing");
     setError("");
-    setProgress({ downloadedBytes: 0, totalBytes: null });
     try {
-      await downloadApplicationUpdate(setProgress);
-      setStatus("preparing");
-      const prepared = await api.prepareApplicationUpdate(update.version);
-      setBackupName(prepared.backup.name);
-      setStatus("installing");
-      await installApplicationUpdate();
+      await flushPreferences();
+      const result = await api.prepareApplicationUpdate(liteUpdate.latest_version);
+      if (!result.ok || result.target_version !== liteUpdate.latest_version ||
+          result.backup.integrity_status !== "valid" || !result.backup.restore_compatible) {
+        throw new Error(t("settings.updates.snapshotFailed"));
+      }
+      setBackupName(result.backup.name);
+      setStatus("prepared");
     } catch (reason) {
-      setStatus("failed");
+      setStatus("available");
       setError(toErrorMessage(reason));
     }
   }
 
-  const percent = progress.totalBytes && progress.totalBytes > 0
-    ? Math.min(100, Math.round((progress.downloadedBytes / progress.totalBytes) * 100))
-    : null;
-  const busy = ["checking", "downloading", "preparing", "installing"].includes(status);
+  const downloads = liteUpdate?.available
+    ? `${RELEASES_URL}/tag/v${encodeURIComponent(liteUpdate.latest_version)}`
+    : `${RELEASES_URL}/latest`;
 
   return (
     <div className="settings-grid-layout updates-settings">
       <PanelCard
         className="settings-card-wide update-card"
         title={t("settings.updates.title")}
-        actions={desktop && updaterConfigured ? (
+        actions={BROWSER_LITE_MODE ? (
           <Button
             variant="outlined"
             disabled={busy}
@@ -120,23 +85,37 @@ export default function UpdatesSettingsTab() {
           </div>
           <div>
             <strong>{t("settings.updates.currentVersion", {
-              version: currentVersion || "—"
+              version: liteUpdate?.current_version ?? packageMetadata.version
             })}</strong>
-            <p>{t("settings.updates.description")}</p>
+            {BROWSER_LITE_MODE && <p>{t("settings.updates.liteCheck")}</p>}
           </div>
         </div>
 
-        {desktop === false && (
-          <div className="update-message">
-            <p>{t("settings.updates.desktopOnly")}</p>
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-              {t("settings.updates.openDownloads")}
-            </a>
-          </div>
-        )}
+        <div className="update-message">
+          <p>{t("settings.updates.manualDownload")}</p>
+          <a href={downloads} target="_blank" rel="noreferrer">
+            {t("settings.updates.openDownloads")}
+          </a>
+        </div>
 
-        {desktop && updaterConfigured === false && (
-          <p className="update-message">{t("settings.updates.releaseOnly")}</p>
+        {liteUpdate?.available && (
+          <section className="update-available" aria-live="polite">
+            <strong>{t("settings.updates.available", { version: liteUpdate.latest_version })}</strong>
+            {!liteUpdate.archive_name ? (
+              <p>{t("settings.updates.noArchive")}</p>
+            ) : (
+              <>
+                <code>{liteUpdate.archive_name}</code>
+                {status === "prepared" ? (
+                  <p role="status">{t("settings.updates.snapshotReady", { backup: backupName })}</p>
+                ) : (
+                  <Button variant="filled" disabled={busy} onClick={prepareLiteUpdate}>
+                    {t(status === "preparing" ? "settings.updates.snapshotBusy" : "settings.updates.snapshot")}
+                  </Button>
+                )}
+              </>
+            )}
+          </section>
         )}
 
         {status === "current" && (
@@ -145,45 +124,13 @@ export default function UpdatesSettingsTab() {
           </p>
         )}
 
-        {update && ["available", "downloading", "preparing", "installing", "failed"].includes(status) && (
-          <section className="update-available" aria-live="polite">
-            <div>
-              <strong>{t("settings.updates.available", { version: update.version })}</strong>
-              {update.date && <span>{update.date}</span>}
-            </div>
-            {update.body && <pre>{update.body}</pre>}
-            {status === "downloading" && (
-              <div className="update-progress">
-                <progress value={percent ?? undefined} max={100}>
-                  {percent === null ? t("settings.updates.downloading") : `${percent}%`}
-                </progress>
-                <span>{percent === null ? t("settings.updates.downloading") : `${percent}%`}</span>
-              </div>
-            )}
-            {status === "preparing" && <p>{t("settings.updates.preparing")}</p>}
-            {status === "installing" && (
-              <p>{t("settings.updates.installing", { backup: backupName })}</p>
-            )}
-            {status === "available" && (
-              <Button
-                variant="filled"
-                leadingIcon={<MaterialIcon name="download" size={18} />}
-                onClick={() => void installUpdate()}
-              >
-                {t("settings.updates.install")}
-              </Button>
-            )}
-          </section>
-        )}
-
         {error && <p className="update-error" role="alert">{error}</p>}
       </PanelCard>
 
       <PanelCard className="settings-card-wide" title={t("settings.updates.safetyTitle")}>
         <ul className="update-safety-list">
-          <li>{t("settings.updates.safetySigned")}</li>
-          <li>{t("settings.updates.safetyBackup")}</li>
-          <li>{t("settings.updates.safetyIdle")}</li>
+          <li>{t("settings.updates.manualSteps")}</li>
+          <li>{t("settings.updates.rollback")}</li>
           <li>{t("settings.updates.safetySchema")}</li>
         </ul>
       </PanelCard>

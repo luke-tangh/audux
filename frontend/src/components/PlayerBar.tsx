@@ -1,3 +1,4 @@
+import { useImperativeHandle, type Ref } from "react";
 import type { AudioItem } from "../types";
 import PlaybackControls from "./player/PlaybackControls";
 import PlayerNowCard from "./player/PlayerNowCard";
@@ -5,6 +6,7 @@ import PlayerOptions from "./player/PlayerOptions";
 import { usePlayerController } from "./player/usePlayerController";
 
 type Props = {
+  beforeQuitRef?: Ref<() => Promise<void>>;
   audio: AudioItem | null;
   queue: AudioItem[];
   queueIndex: number;
@@ -21,6 +23,7 @@ type Props = {
 };
 
 export default function PlayerBar({
+  beforeQuitRef,
   audio,
   queue,
   queueIndex,
@@ -42,6 +45,7 @@ export default function PlayerBar({
     onNext,
     onPositionSaved
   });
+  useImperativeHandle(beforeQuitRef, () => player.prepareForQuit);
 
   const metadataDuration = Number.isFinite(player.duration)
     ? player.duration

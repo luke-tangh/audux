@@ -5,7 +5,6 @@ import { api } from "../../api";
 import { useDialog } from "../../components/dialog/UnifiedDialog";
 import { terminalStatus } from "../../components/settings/settingsUtils";
 import { localizedStoredError } from "../../i18n/errors";
-import { pickAudioFolder } from "../../tauri";
 import type { LibraryRoot, Playlist, ScanTask } from "../../types";
 import { usePolling } from "../usePolling";
 import type { ToastType } from "../useToast";
@@ -91,12 +90,6 @@ export function useLibrarySettings({
     task: loadScanTasks,
     onError: console.error
   });
-
-  async function chooseFolder() {
-    const selected = await pickAudioFolder();
-    if (selected) setPath(selected);
-    else notify?.(t("settings.notifications.noFolder"), "error");
-  }
 
   async function addRoot() {
     if (!path.trim()) return;
@@ -234,7 +227,6 @@ export function useLibrarySettings({
     scanResult,
     playlists,
     reload: load,
-    chooseFolder,
     addRoot,
     toggleRoot,
     removeRoot,

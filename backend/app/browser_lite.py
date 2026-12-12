@@ -1,8 +1,10 @@
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from starlette.staticfiles import StaticFiles
 
+from .lite_instance import INSTANCE_HEADER
 from .main import app as api_app
 
 
@@ -38,17 +40,26 @@ def browser_frontend_dir() -> Path:
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
         return Path(bundle_root) / BUNDLED_FRONTEND_DIR
-    return Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    return Path(__file__).resolve().parents[2] / "frontend" / "dist-lite"
 
 
 class BrowserLiteApplication:
     """Serve packaged frontend files while preserving the existing API guard."""
 
-    def __init__(self, static_dir: Path | None = None):
+    def __init__(
+        self,
+        static_dir: Path | None = None,
+        *,
+        instance_id: str = "",
+        shutdown: Callable[[], None] | None = None,
+    ):
+        self.instance_id = instance_id
+        self.shutdown = shutdown
         self.static_dir = (static_dir or browser_frontend_dir()).resolve()
         if not (self.static_dir / "index.html").is_file():
             raise RuntimeError(
-                f"Browser-lite frontend was not found: {self.static_dir / 'index.html'}"
+                f"Browser-lite frontend was not found: {self.static_dir / 'index.html'}. "
+                "Run npm run build:browser-lite in frontend/ first."
             )
         self.static_app = StaticFiles(directory=self.static_dir, html=True)
 
@@ -71,7 +82,16 @@ class BrowserLiteApplication:
 
     async def __call__(self, scope, receive, send):
         async def send_with_security_headers(message):
-            await send(add_security_headers(message))
+            message = add_security_headers(message)
+            if (
+                self.instance_id
+                and scope.get("path") == "/health"
+                and message["type"] == "http.response.start"
+            ):
+                message["headers"].append(
+                    (INSTANCE_HEADER.lower().encode(), self.instance_id.encode())
+                )
+            await send(message)
 
         if (
             scope["type"] == "http"
@@ -83,8 +103,12 @@ class BrowserLiteApplication:
             await self.static_app(scope, receive, send_with_security_headers)
             return
 
+        if scope["type"] == "http":
+            scope.setdefault("state", {})["lite_shutdown"] = self.shutdown
         await api_app(scope, receive, send_with_security_headers)
 
 
-def create_browser_lite_app() -> BrowserLiteApplication:
-    return BrowserLiteApplication()
+def create_browser_lite_app(
+    instance_id: str = "", shutdown: Callable[[], None] | None = None
+) -> BrowserLiteApplication:
+    return BrowserLiteApplication(instance_id=instance_id, shutdown=shutdown)

@@ -1,3 +1,4 @@
+import { usePathPicker } from "../../hooks/usePathPicker";
 import type { LibraryRoot, Playlist, ScanTask } from "../../types";
 import { Button, CheckboxField, PanelCard, TextField } from "../ui";
 import { scanProgress } from "./settingsUtils";
@@ -12,7 +13,6 @@ type LibrarySettingsTabProps = {
   scanResult: string;
   playlists: Playlist[];
   onPathChange: (value: string) => void;
-  onChooseFolder: () => void;
   onAddRoot: () => void;
   onToggleRoot: (root: LibraryRoot, isEnabled: boolean) => void;
   onRemoveRoot: (root: LibraryRoot) => void;
@@ -29,7 +29,6 @@ export default function LibrarySettingsTab({
   scanResult,
   playlists,
   onPathChange,
-  onChooseFolder,
   onAddRoot,
   onToggleRoot,
   onRemoveRoot,
@@ -39,6 +38,7 @@ export default function LibrarySettingsTab({
   onDeletePlaylist
 }: LibrarySettingsTabProps) {
   const { t } = useTranslation();
+  const picker = usePathPicker("folder", onPathChange);
   return (
     <div className="settings-grid-layout">
       <PanelCard title={t("settings.library.roots")}>
@@ -48,17 +48,22 @@ export default function LibrarySettingsTab({
             hideLabel
             label={t("settings.library.path")}
             value={path}
-            placeholder={t("settings.library.pathPlaceholder")}
+            placeholder={t("library.pasteFolderPath")}
+            disabled={picker.pending}
             onValueChange={onPathChange}
           />
-          <Button variant="outlined" onClick={onChooseFolder}>
-            {t("settings.library.chooseFolder")}
-          </Button>
-          <Button variant="filled" onClick={onAddRoot}>
+          {picker.available && (
+            <Button variant="outlined" onClick={picker.choose} disabled={picker.pending}>
+              {t(picker.pending ? "library.picking" : "settings.library.chooseFolder")}
+            </Button>
+          )}
+          <Button variant="filled" onClick={onAddRoot} disabled={!path.trim() || picker.pending}>
             {t("settings.library.addFolder")}
           </Button>
         </div>
 
+        {picker.error && <p role="alert">{picker.error}</p>}
+        <p className="muted">{t("library.folderPathExamples")}</p>
         {roots.length === 0 && <p className="muted">{t("settings.library.noRoots")}</p>}
 
         {roots.map((root) => (

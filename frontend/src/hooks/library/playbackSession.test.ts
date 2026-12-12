@@ -81,6 +81,14 @@ describe("playback session persistence", () => {
     expect(error).toHaveBeenCalledOnce();
   });
 
+  it("keeps the current item within the bounded persisted queue", () => {
+    const queue = Array.from({ length: MAX_PLAYBACK_QUEUE_SIZE + 8 }, (_, i) => audio(i + 1));
+    writePlaybackSession(window.localStorage, "session", queue, queue.length);
+    const stored = readPlaybackSession(window.localStorage, "session");
+    expect(stored?.audio_ids).toHaveLength(MAX_PLAYBACK_QUEUE_SIZE);
+    expect(stored?.audio_ids).toContain(queue.length);
+  });
+
   it("restores the exact item or the nearest surviving neighbor", () => {
     const resolved = [audio(1), audio(3), audio(5)];
 

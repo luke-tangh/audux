@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import Sidebar from "./components/Sidebar";
@@ -15,6 +15,10 @@ import { useActivityCenterPreference } from "./hooks/useActivityCenterPreference
 import { useAppShellController } from "./hooks/useAppShellController";
 import { useLibraryController } from "./hooks/useLibraryController";
 import { api } from "./api";
+import { useDialog } from "./components/dialog/UnifiedDialog";
+import { flushPreferences } from "./preferences";
+import { BROWSER_LITE_MODE } from "./runtime";
+import { toErrorMessage } from "./i18n/errors";
 
 const SettingsPanel = lazy(() => import("./components/SettingsPanel"));
 const StatisticsPage = lazy(() => import("./components/StatisticsPage"));
@@ -28,6 +32,25 @@ function WorkspaceLoading() {
 
 export default function App() {
   const { t } = useTranslation();
+  const [quitting, setQuitting] = useState(false);
+  if (quitting) {
+    return (
+      <main className="startup-screen" role="status">
+        <section className="startup-card">
+          <h1>{t("lite.stopping")}</h1>
+          <p>{t("lite.closeTab")}</p>
+        </section>
+      </main>
+    );
+  }
+  return <Workspace onShutdown={() => setQuitting(true)} />;
+}
+
+function Workspace({ onShutdown }: { onShutdown: () => void }) {
+  const { t } = useTranslation();
+  const dialog = useDialog();
+  const beforeQuit = useRef<(() => Promise<void>) | null>(null);
+  const quitPending = useRef(false);
   const {
     enabled: activityCenterEnabled,
     updateEnabled: updateActivityCenterEnabled
@@ -175,6 +198,39 @@ export default function App() {
     selectedTag
   });
 
+  useEffect(() => {
+    if (!BROWSER_LITE_MODE) return;
+    const warn = () => notify(t("lite.saveFailed"), "error");
+    window.addEventListener("audux:preference-save-failed", warn);
+    return () => window.removeEventListener("audux:preference-save-failed", warn);
+  }, [notify, t]);
+
+  async function quitLite() {
+    if (quitPending.current) return;
+    quitPending.current = true;
+    try {
+      const confirmed = await dialog.confirm({
+        title: t("lite.quitTitle"),
+        message: t("lite.quitMessage"),
+        confirmLabel: t("lite.quit"),
+        tone: "warning",
+        destructive: true
+      });
+      if (!confirmed) return;
+      // Check before discarding edits or pausing playback. Shutdown checks again.
+      await api.checkLiteShutdown();
+      if (!(await prepareWorkspaceNavigation())) return;
+      await beforeQuit.current?.();
+      await flushPreferences();
+      await api.shutdownLite();
+      onShutdown();
+    } catch (error) {
+      notify(toErrorMessage(error), "error");
+    } finally {
+      quitPending.current = false;
+    }
+  }
+
   async function playReferencedAudio(audioId: number, seconds: number) {
     const existing = playbackQueue.find((row) => row.id === audioId)
       || audioItems.find((row) => row.id === audioId);
@@ -224,6 +280,7 @@ export default function App() {
           navigationOpen={navigationOpen}
           onCloseNavigation={() => closeNavigation(true)}
           onBeforeNavigate={prepareWorkspaceNavigation}
+          onQuit={BROWSER_LITE_MODE ? quitLite : undefined}
           view={view}
           setView={setView}
           tags={tags}
@@ -448,6 +505,7 @@ export default function App() {
       </div>
 
       <PlayerBar
+        beforeQuitRef={beforeQuit}
         audio={playing}
         queue={playbackQueue}
         queueIndex={playingIndex}

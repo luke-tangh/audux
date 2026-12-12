@@ -430,6 +430,8 @@
 .sidebar-footer {
   flex: 0 0 auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 10px;
   margin-top: auto;
   position: sticky;
@@ -437,6 +439,10 @@
   z-index: 2;
   padding-top: 4px;
   background: var(--md-sys-color-surface-container);
+}
+
+.sidebar-footer > :only-child {
+  grid-column: 1 / -1;
 }
 
 .settings-nav {
@@ -451,6 +457,11 @@
 }
 
 @media (min-width: 861px) {
+  .sidebar.navigation-rail .sidebar-footer {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+
   .sidebar.navigation-rail .sidebar-scroll-content {
     gap: 8px;
     padding-inline: 8px;

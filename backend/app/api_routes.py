@@ -8,6 +8,7 @@ from .routes.backup_routes import router as backup_router
 from .routes.export_routes import router as export_router
 from .routes.health_routes import router as health_router
 from .routes.library_routes import router as library_router
+from .routes.lite_routes import router as lite_router
 from .routes.playlist_routes import router as playlist_router
 from .routes.saved_view_routes import router as saved_view_router
 from .routes.settings_routes import router as settings_router
@@ -24,6 +25,7 @@ router = APIRouter()
 
 router.include_router(activity_router)
 router.include_router(library_router)
+router.include_router(lite_router)
 router.include_router(health_router)
 router.include_router(audio_router)
 router.include_router(tag_router)

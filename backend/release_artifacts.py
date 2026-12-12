@@ -9,16 +9,11 @@ import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
-TAURI_BUNDLE_ROOT = REPOSITORY_ROOT / "frontend" / "src-tauri" / "target" / "release" / "bundle"
-BROWSER_LITE_ROOT = REPOSITORY_ROOT / "backend" / "dist" / "browser-lite"
-WHISPER_ROOT = REPOSITORY_ROOT / "backend" / "dist" / "whisper-components"
 CHECKSUMS_NAME = "SHA256SUMS"
 METADATA_NAMES = {
-    "latest.json",
     "whisper-components.json",
     "whisper-components.json.sig",
 }
@@ -28,33 +23,15 @@ METADATA_NAMES = {
 class PlatformSpec:
     name: str
     target: str
-    bundle_patterns: tuple[str, ...]
-    updater_pattern: str
     executable_suffix: str = ""
 
 
 PLATFORMS = {
     spec.name: spec
     for spec in (
-        PlatformSpec(
-            "linux-x64",
-            "x86_64-unknown-linux-gnu",
-            ("*.AppImage", "*.deb", "*.rpm"),
-            "*.AppImage",
-        ),
-        PlatformSpec(
-            "windows-x64",
-            "x86_64-pc-windows-msvc",
-            ("*-setup.exe",),
-            "*-setup.exe",
-            ".exe",
-        ),
-        PlatformSpec(
-            "macos-arm64",
-            "aarch64-apple-darwin",
-            ("*.dmg",),
-            "*.app.tar.gz",
-        ),
+        PlatformSpec("linux-x64", "x86_64-unknown-linux-gnu"),
+        PlatformSpec("windows-x64", "x86_64-pc-windows-msvc", ".exe"),
+        PlatformSpec("macos-arm64", "aarch64-apple-darwin"),
     )
 }
 EXPECTED_TARGETS = {spec.target for spec in PLATFORMS.values()}
@@ -81,17 +58,10 @@ def _single_file(root: Path, pattern: str, label: str) -> Path:
     return matches[0]
 
 
-def _require_signature(artifact: Path) -> Path:
-    signature = artifact.with_name(f"{artifact.name}.sig")
-    if not signature.is_file() or not signature.read_text(encoding="utf-8").strip():
-        raise ValueError(f"Missing or empty updater signature: {signature.name}")
-    return signature
-
-
 def _validate_zip_members(archive: Path, expected: set[str]) -> dict[str, bytes]:
     with zipfile.ZipFile(archive) as bundle:
         members = {info.filename for info in bundle.infolist() if not info.is_dir()}
-        if members != expected:
+        if members != expected or len(bundle.infolist()) != len(expected):
             raise ValueError(
                 f"Unexpected members in {archive.name}: expected {sorted(expected)}, "
                 f"found {sorted(members)}"
@@ -180,11 +150,24 @@ def _prepare_empty_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def _platform_files(spec: PlatformSpec, lite_root: Path, whisper_root: Path) -> tuple[Path, Path, Path]:
+    lite = _single_file(lite_root, f"audux-lite-{spec.target}.zip", f"{spec.name} Lite archive")
+    validate_browser_lite_archive(lite, spec)
+    archive = _single_file(
+        whisper_root, f"audux-whisper-{spec.target}.zip", f"{spec.name} Whisper archive"
+    )
+    descriptor = _single_file(
+        whisper_root, f"whisper-component-{spec.target}.json", f"{spec.name} Whisper descriptor"
+    )
+    if validate_whisper_descriptor(descriptor)["target"] != spec.target:
+        raise ValueError(f"Whisper descriptor target mismatch for {spec.name}")
+    return lite, archive, descriptor
+
+
 def stage_platform(
     platform: str,
     output_dir: Path,
     *,
-    signed: bool,
     repository_root: Path = REPOSITORY_ROOT,
 ) -> list[Path]:
     try:
@@ -192,122 +175,23 @@ def stage_platform(
     except KeyError as error:
         raise ValueError(f"Unsupported release platform: {platform}") from error
 
-    bundle_root = repository_root / "frontend" / "src-tauri" / "target" / "release" / "bundle"
-    browser_root = repository_root / "backend" / "dist" / "browser-lite"
-    whisper_root = repository_root / "backend" / "dist" / "whisper-components"
+    dist = repository_root / "backend" / "dist"
+    selected = _platform_files(spec, dist / "browser-lite", dist / "whisper-components")
     _prepare_empty_directory(output_dir)
-
-    selected: list[Path] = []
-    for pattern in spec.bundle_patterns:
-        artifact = _single_file(bundle_root, pattern, f"{platform} bundle matching {pattern}")
-        if artifact not in selected:
-            selected.append(artifact)
-
-    if signed:
-        updater = _single_file(
-            bundle_root,
-            spec.updater_pattern,
-            f"{platform} updater matching {spec.updater_pattern}",
-        )
-        if updater not in selected:
-            selected.append(updater)
-        selected.append(_require_signature(updater))
-
-    browser = _single_file(
-        browser_root,
-        f"audux-lite-{spec.target}.zip",
-        f"{platform} browser-lite archive",
-    )
-    validate_browser_lite_archive(browser, spec)
-    selected.append(browser)
-
-    whisper = _single_file(
-        whisper_root,
-        f"audux-whisper-{spec.target}.zip",
-        f"{platform} Whisper archive",
-    )
-    descriptor = _single_file(
-        whisper_root,
-        f"whisper-component-{spec.target}.json",
-        f"{platform} Whisper descriptor",
-    )
-    validate_whisper_descriptor(descriptor)
-    selected.extend((whisper, descriptor))
-
-    copied: dict[str, Path] = {}
     for artifact in selected:
-        _copy_unique(artifact, output_dir, copied)
+        shutil.copy2(artifact, output_dir / artifact.name)
     return sorted(output_dir.iterdir())
 
 
-def _validate_staged_platform(stage_dir: Path, spec: PlatformSpec) -> set[Path]:
-    selected: set[Path] = set()
-    for pattern in spec.bundle_patterns:
-        selected.add(_single_file(stage_dir, pattern, f"{spec.name} bundle matching {pattern}"))
-    updater = _single_file(
-        stage_dir,
-        spec.updater_pattern,
-        f"{spec.name} updater matching {spec.updater_pattern}",
-    )
-    selected.add(updater)
-    selected.add(_require_signature(updater))
-
-    browser = _single_file(
-        stage_dir,
-        f"audux-lite-{spec.target}.zip",
-        f"{spec.name} browser-lite archive",
-    )
-    validate_browser_lite_archive(browser, spec)
-    selected.add(browser)
-
-    whisper = _single_file(
-        stage_dir,
-        f"audux-whisper-{spec.target}.zip",
-        f"{spec.name} Whisper archive",
-    )
-    descriptor = _single_file(
-        stage_dir,
-        f"whisper-component-{spec.target}.json",
-        f"{spec.name} Whisper descriptor",
-    )
-    validate_whisper_descriptor(descriptor)
-    selected.update((whisper, descriptor))
-
-    actual = {path for path in stage_dir.iterdir() if path.is_file()}
-    if actual != selected:
-        extra = sorted(path.name for path in actual - selected)
-        missing = sorted(path.name for path in selected - actual)
-        raise ValueError(f"Unexpected staged assets for {spec.name}: extra={extra}, missing={missing}")
-    return selected
-
-
-def _validate_metadata(metadata_dir: Path, output_names: set[str], version: str) -> list[Path]:
+def _validate_metadata(metadata_dir: Path, components: dict[str, dict], version: str) -> list[Path]:
+    if {item.name for item in metadata_dir.iterdir()} != METADATA_NAMES:
+        raise ValueError("Unexpected release metadata files")
     metadata = [_single_file(metadata_dir, name, name) for name in sorted(METADATA_NAMES)]
-    latest = json.loads((metadata_dir / "latest.json").read_text(encoding="utf-8"))
-    if latest.get("version") != version:
-        raise ValueError("Application update manifest version mismatch")
-    expected_platforms = {
-        "linux-x86_64",
-        "windows-x86_64",
-        "darwin-aarch64",
-    }
-    if set(latest.get("platforms", {})) != expected_platforms:
-        raise ValueError("Application update manifest platform set is incomplete")
-    for item in latest["platforms"].values():
-        asset_name = Path(unquote(urlparse(item["url"]).path)).name
-        if asset_name not in output_names or not item.get("signature", "").strip():
-            raise ValueError(f"Invalid updater manifest entry: {asset_name}")
-
-    whisper = json.loads(
-        (metadata_dir / "whisper-components.json").read_text(encoding="utf-8")
-    )
-    if whisper.get("app_version") != version:
+    whisper = json.loads((metadata_dir / "whisper-components.json").read_text(encoding="utf-8"))
+    if whisper.get("app_version") != version or whisper.get("schema_version") != 1:
         raise ValueError("Whisper component manifest version mismatch")
-    if set(whisper.get("components", {})) != EXPECTED_TARGETS:
-        raise ValueError("Whisper component manifest target set is incomplete")
-    for component in whisper["components"].values():
-        if component.get("asset_name") not in output_names:
-            raise ValueError("Whisper component manifest references a missing asset")
+    if whisper.get("components") != components:
+        raise ValueError("Whisper component manifest does not match the staged archives")
     return metadata
 
 
@@ -334,22 +218,22 @@ def assemble_release(
 ) -> list[Path]:
     _prepare_empty_directory(output_dir)
     copied: dict[str, Path] = {}
-    descriptors: set[str] = set()
+    components: dict[str, dict] = {}
+    if {item.name for item in input_dir.iterdir()} != {f"audux-{name}" for name in PLATFORMS}:
+        raise ValueError("Unexpected set of staged platforms")
 
     for spec in PLATFORMS.values():
         stage_dir = input_dir / f"audux-{spec.name}"
-        if not stage_dir.is_dir():
-            raise ValueError(f"Missing staged platform directory: {stage_dir.name}")
-        selected = _validate_staged_platform(stage_dir, spec)
-        for artifact in sorted(selected):
-            if artifact.name.startswith("whisper-component-"):
-                descriptors.add(artifact.name)
-                continue
-            _copy_unique(artifact, output_dir, copied)
+        lite, archive, descriptor = _platform_files(spec, stage_dir, stage_dir)
+        if set(stage_dir.iterdir()) != {lite, archive, descriptor}:
+            raise ValueError(f"Unexpected staged assets for {spec.name}")
+        entry = json.loads(descriptor.read_text(encoding="utf-8"))
+        del entry["target"]
+        components[spec.target] = entry
+        _copy_unique(lite, output_dir, copied)
+        _copy_unique(archive, output_dir, copied)
 
-    if len(descriptors) != len(PLATFORMS):
-        raise ValueError("Whisper descriptor set is incomplete")
-    metadata = _validate_metadata(metadata_dir, set(copied), version)
+    metadata = _validate_metadata(metadata_dir, components, version)
     for artifact in metadata:
         _copy_unique(artifact, output_dir, copied)
     _write_checksums(output_dir)
@@ -378,6 +262,13 @@ def verify_checksums(input_dir: Path) -> None:
         for path in input_dir.iterdir()
         if path.is_file() and path.name != CHECKSUMS_NAME
     }
+    public_assets = METADATA_NAMES | {
+        f"audux-{package}-{target}.zip"
+        for package in ("lite", "whisper")
+        for target in EXPECTED_TARGETS
+    }
+    if set(expected) != public_assets:
+        raise ValueError("Unexpected public release asset set in checksums")
     if actual != set(expected):
         raise ValueError(
             f"Release asset set does not match checksums: "
@@ -395,7 +286,6 @@ def main() -> None:
     stage_parser = subparsers.add_parser("stage")
     stage_parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
     stage_parser.add_argument("--output", type=Path, required=True)
-    stage_parser.add_argument("--mode", choices=("unsigned", "signed"), required=True)
 
     assemble_parser = subparsers.add_parser("assemble")
     assemble_parser.add_argument("--input", type=Path, required=True)
@@ -408,11 +298,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "stage":
-        staged = stage_platform(
-            args.platform,
-            args.output,
-            signed=args.mode == "signed",
-        )
+        staged = stage_platform(args.platform, args.output)
         print("Staged release artifacts:")
         for path in staged:
             print(path)

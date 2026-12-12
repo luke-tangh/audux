@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { api } from "../api";
 import { usePolling } from "../hooks/usePolling";
-import { pickAudioFolder } from "../tauri";
+import { usePathPicker } from "../hooks/usePathPicker";
 import type { ActivityItem, LibraryImportResult } from "../types";
 import { Button, MaterialIcon, TextField } from "./ui";
 
@@ -19,6 +19,7 @@ export default function OnboardingWizard({ open, onClose, onImported }: Props) {
   const [path, setPath] = useState("");
   const [result, setResult] = useState<LibraryImportResult | null>(null);
   const [activity, setActivity] = useState<ActivityItem | null>(null);
+  const picker = usePathPicker("folder", setPath, open && !result);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const previewRefreshed = useRef(false);
@@ -101,11 +102,6 @@ export default function OnboardingWizard({ open, onClose, onImported }: Props) {
 
   if (!open) return null;
 
-  async function chooseFolder() {
-    const selected = await pickAudioFolder();
-    if (selected) setPath(selected);
-  }
-
   async function startImport() {
     if (!path.trim() || working) return;
     setWorking(true);
@@ -186,17 +182,21 @@ export default function OnboardingWizard({ open, onClose, onImported }: Props) {
                 wide
                 label={t("onboarding.folder")}
                 value={path}
-                placeholder={t("onboarding.folderPlaceholder")}
-                disabled={working}
+                placeholder={t("library.pasteFolderPath")}
+                helperText={picker.available ? undefined : t("library.folderPathExamples")}
+                disabled={working || picker.pending}
                 onValueChange={setPath}
               />
-              <Button variant="outlined" onClick={() => void chooseFolder()} disabled={working}>{t("onboarding.choose")}</Button>
+              {picker.available && (
+                <Button variant="outlined" onClick={() => void picker.choose()} disabled={working || picker.pending}>{t(picker.pending ? "library.picking" : "onboarding.choose")}</Button>
+              )}
             </div>
             <p className="muted">{t("onboarding.formats")}</p>
+            {picker.error && <p className="onboarding-error" role="alert">{picker.error}</p>}
             {error && <p className="onboarding-error" role="alert">{error}</p>}
             <div className="onboarding-actions">
               <Button variant="text" onClick={onClose}>{t("onboarding.later")}</Button>
-              <Button variant="filled" disabled={!path.trim() || working} onClick={() => void startImport()}>
+              <Button variant="filled" disabled={!path.trim() || working || picker.pending} onClick={() => void startImport()}>
                 {working ? t("onboarding.starting") : t("onboarding.start")}
               </Button>
             </div>

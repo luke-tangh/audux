@@ -24,6 +24,7 @@ type Props = {
   navigationOpen?: boolean;
   onCloseNavigation?: () => void;
   onBeforeNavigate?: () => Promise<boolean>;
+  onQuit?: () => void;
   view: ViewMode;
   setView: (v: ViewMode) => void;
   tags: Tag[];
@@ -580,6 +581,11 @@ export default function Sidebar(props: Props) {
           <MaterialIcon name="settings" size={20} />
           <strong>{t("navigation.settings")}</strong>
         </Button>
+        {props.onQuit && (
+          <IconButton label={t("lite.quit")} onClick={props.onQuit}>
+            <MaterialIcon name="power" size={21} />
+          </IconButton>
+        )}
       </div>
       </div>
     </aside>

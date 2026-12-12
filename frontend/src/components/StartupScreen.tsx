@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 
-import { openAppDataDirectory, openLogsDirectory, restartApplication } from "../tauri";
 import { Button, MaterialIcon } from "./ui";
 
 type Props = {
@@ -37,11 +36,9 @@ export default function StartupScreen({ state, error = "", onRetry }: Props) {
               <summary>{t("startup.errorDetails")}</summary>
               <pre>{error || t("startup.noDetails")}</pre>
             </details>
+            <p>{t("startup.browserRecovery")}</p>
             <div className="startup-actions">
               <Button variant="filled" onClick={onRetry}>{t("common.actions.retry")}</Button>
-              <Button variant="outlined" onClick={() => void restartApplication()}>{t("startup.restart")}</Button>
-              <Button variant="text" onClick={() => void openLogsDirectory()}>{t("startup.openLogs")}</Button>
-              <Button variant="text" onClick={() => void openAppDataDirectory()}>{t("startup.openData")}</Button>
             </div>
           </>
         )}

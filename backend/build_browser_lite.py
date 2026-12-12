@@ -6,22 +6,24 @@ import sys
 import zipfile
 from pathlib import Path
 
-from build_backend import (
+from app.platform_target import target_triple
+from build_support import (
     ensure_pyinstaller_available,
     exe_suffix,
     onnxruntime_notice_files,
-    prepare_python_notices,
+    RELEASE_ASSETS_DIR,
     prepare_whisper_manifest_public_key,
     PROJECT_LICENSE_PATH,
-    tauri_target_triple,
 )
+from build_third_party_notices import build_notices
 
 
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
-FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
-TAURI_ICONS = PROJECT_ROOT / "frontend" / "src-tauri" / "icons"
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist-lite"
+ICONS_DIR = ROOT / "icons"
 OUTPUT_DIR = ROOT / "dist" / "browser-lite"
+NOTICES_PATH = RELEASE_ASSETS_DIR / "browser-lite" / "THIRD_PARTY_NOTICES.txt"
 ASSETS_DIR = ROOT / "app" / "assets"
 ASR_MODULES = ["faster_whisper", "ctranslate2", "tokenizers", "av"]
 
@@ -32,7 +34,7 @@ def executable_icon_path(system: str | None = None) -> Path | None:
         "windows": "icon.ico",
         "darwin": "icon.icns",
     }.get(current_system)
-    return TAURI_ICONS / icon_name if icon_name else None
+    return ICONS_DIR / icon_name if icon_name else None
 
 
 def build_command(
@@ -116,7 +118,11 @@ def main() -> None:
     executable_base = "audux-lite"
     executable_name = f"{executable_base}{exe_suffix()}"
     whisper_public_key = prepare_whisper_manifest_public_key()
-    notices_file = prepare_python_notices()
+    notices_file = build_notices(
+        NOTICES_PATH,
+        include_python=True,
+        include_npm=True,
+    )
     subprocess.check_call(
         build_command(
             executable_base,
@@ -132,7 +138,7 @@ def main() -> None:
     if platform.system().lower() != "windows":
         built.chmod(built.stat().st_mode | 0o111)
 
-    target = tauri_target_triple()
+    target = target_triple()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     target_executable = OUTPUT_DIR / (
         f"audux-lite-{target}{exe_suffix()}"

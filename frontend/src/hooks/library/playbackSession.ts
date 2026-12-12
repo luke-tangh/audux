@@ -58,9 +58,12 @@ export function writePlaybackSession(
       return;
     }
 
+    // Playing from a long list can create a queue larger than the restore limit.
+    const currentIndex = queue.findIndex((item) => item.id === currentAudioId);
+    const start = Math.max(0, currentIndex - MAX_PLAYBACK_QUEUE_SIZE + 1);
     const session: PlaybackSession = {
       version: 1,
-      audio_ids: queue.map((item) => item.id),
+      audio_ids: queue.slice(start, start + MAX_PLAYBACK_QUEUE_SIZE).map((item) => item.id),
       current_audio_id: currentAudioId
     };
     storage.setItem(key, JSON.stringify(session));

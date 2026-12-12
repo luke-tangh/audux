@@ -2,8 +2,8 @@
 
 [Repository home](../../README.md) · English · [简体中文](../zh-CN/README.md)
 
-This documentation describes Audux `1.0.0`, database schema v6, and portable archive format v1.
-The [v1 compatibility contract](reference/compatibility.md) defines the public stability boundary.
+This documentation describes Audux `2.0.0`, database schema v6, and portable archive format v1.
+The [v2 compatibility contract](reference/compatibility.md) defines the public stability boundary.
 
 ## Start here
 
@@ -20,7 +20,7 @@ The [v1 compatibility contract](reference/compatibility.md) defines the public s
 | Section | Audience | Contents |
 | --- | --- | --- |
 | [User guide](user-guide/README.md) | Users and integrators | Installation, providers, MCP, data safety, and troubleshooting |
-| [Reference and stability](reference/README.md) | Users, integrators, and maintainers | v1 contracts, supported behavior, and security advisories |
+| [Reference and stability](reference/README.md) | Users, integrators, and maintainers | v2 contracts, supported behavior, and security advisories |
 | [Development and contribution](contributing/README.md) | Developers and release maintainers | Setup, tests, builds, packaging, and release validation |
 | [Project planning](project/README.md) | Contributors and product maintainers | Roadmap, completed stages, priorities, and candidate work |
 | [Release notes](releases/README.md) | All readers | Stable releases and historical internal candidates |

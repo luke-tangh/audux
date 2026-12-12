@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import run
 
 
@@ -31,10 +33,16 @@ def test_api_port_environment_accepts_atomic_ephemeral_binding(monkeypatch):
     assert ("close",) not in fake_listener.calls
 
 
-def test_api_port_file_is_published_atomically(monkeypatch, tmp_path):
-    port_file = tmp_path / "runtime" / "backend.port"
-    monkeypatch.setenv(run.API_PORT_FILE_ENV, str(port_file))
-
-    assert run._publish_api_port(49152) == port_file
-    assert port_file.read_text(encoding="utf-8") == "49152"
-    assert not port_file.with_name(f".{port_file.name}.tmp").exists()
+def test_development_server_reports_the_bound_port(monkeypatch, capsys):
+    listener = Mock()
+    listener.getsockname.return_value = ("127.0.0.1", 49152)
+    bind = Mock(return_value=listener)
+    server = Mock()
+    monkeypatch.setenv(run.API_PORT_ENV, "0")
+    monkeypatch.setattr(run, "_bind_api_listener", bind)
+    monkeypatch.setattr(run.uvicorn, "Server", lambda config: server)
+    run.main()
+    bind.assert_called_once_with(0)
+    assert "http://127.0.0.1:49152" in capsys.readouterr().out
+    server.run.assert_called_once_with(sockets=[listener])
+    listener.close.assert_called_once()

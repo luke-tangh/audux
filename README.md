@@ -2,7 +2,7 @@
 
 English | [简体中文](docs/zh-CN/README.md)
 
-Audux is a local-first desktop application for building a private audio knowledge base. It brings
+Audux is a local-first browser application for building a private audio knowledge base. It brings
 local audio scanning, playback and organization, transcripts, full-text search, and controlled AI
 workflows into one library without modifying the original audio files.
 
@@ -20,11 +20,18 @@ workflows into one library without modifying the original audio files.
 - **Organization workbench:** recoverable eight-stage runs for transcription, validation,
   evidence-backed proposals, human approval, transactional writes, and revalidation.
 - **Local-first integrations:** OpenAI-compatible LLMs, a read-only MCP stdio server, portable
-  archives, redacted diagnostics, and Tauri or browser-lite desktop distributions.
+  archives, redacted diagnostics, and a single Lite executable for your browser.
 
 See the [product roadmap](docs/en/project/roadmap.md),
-[v1 compatibility contract](docs/en/reference/compatibility.md), and
-[v1.0.0 release notes](docs/en/releases/v1.0.0.md) for the exact release boundaries.
+[v2 compatibility contract](docs/en/reference/compatibility.md), and
+[v2.0.0 release notes](docs/en/releases/v2.0.0.md) for the exact release boundaries.
+
+## Run Audux Lite
+
+Download the `audux-lite-<target>.zip` for your platform and verify it against `SHA256SUMS`.
+Extract the archive and run `./audux-lite` or `.\audux-lite.exe` in PowerShell. The local service
+opens your browser. Use **Quit Audux** in the sidebar to stop it. See the
+[getting started guide](docs/en/user-guide/getting-started.md) for setup and manual updates.
 
 ## Quick start for development
 
@@ -38,7 +45,18 @@ cd frontend
 npm ci
 ```
 
-Start the backend and frontend in separate terminals from the repository root:
+To run [Lite](docs/en/contributing/building.md#browser-lite) in one terminal, return to the
+repository root and run the following commands. Rebuild the frontend after editing it.
+
+```bash
+npm --prefix frontend run build
+uv run --locked python backend/run_browser_lite.py
+```
+
+Use `--no-browser` to open the printed URL yourself. For a [read-only MCP server](docs/en/user-guide/configuration.md),
+start the same launcher with `--mcp`.
+
+For live frontend development, start the backend and frontend in separate terminals from the repository root.
 
 ```bash
 # Terminal 1
@@ -51,15 +69,7 @@ npm run dev
 ```
 
 Open `http://127.0.0.1:5173`. The standalone development backend defaults to
-`127.0.0.1:8765`; Tauri and browser-lite bind a backend port dynamically, so frontend business
-logic must not depend on the default port.
-
-To start Tauri development mode:
-
-```bash
-cd frontend
-npm run tauri:dev
-```
+`127.0.0.1:8765`. Lite serves the page and API together on a free loopback port.
 
 ## Documentation
 
@@ -69,21 +79,20 @@ npm run tauri:dev
 | [Getting started](docs/en/user-guide/getting-started.md) | Distribution modes, first launch, and basic workflow |
 | [AI, ASR, and MCP configuration](docs/en/user-guide/configuration.md) | Whisper, external ASR, LLMs, long-audio chunking, and MCP |
 | [Data, backup, and security](docs/en/user-guide/data-and-security.md) | Data locations, backup and restore, archives, API, and privacy |
-| [v1 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
+| [v2 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
 | [Development and testing](docs/en/contributing/development.md) | Architecture, dependencies, tests, and change validation |
-| [Build and release validation](docs/en/contributing/building.md) | Sidecars, browser-lite, Tauri, signing, and release builds |
+| [Build and release validation](docs/en/contributing/building.md) | Lite, optional Whisper, manifest signing and release builds |
 | [Troubleshooting](docs/en/user-guide/troubleshooting.md) | Tokens, backend startup, providers, indexes, and task recovery |
-| [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v1 boundaries, and candidate enhancements |
-| [v1 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |
+| [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v2 boundaries, and candidate enhancements |
+| [v2 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |
 
 ## Repository layout
 
 ```text
 .
 ├── backend/                 # FastAPI, SQLite, scanning, tasks, ASR, and agents
-├── frontend/                # React 19, TypeScript, Vite, and the Tauri host
+├── frontend/                # React 19, TypeScript and Vite
 │   ├── src/
-│   ├── src-tauri/
 │   └── tests/visual/
 ├── docs/
 │   ├── en/                 # English documentation
@@ -100,7 +109,7 @@ npm run tauri:dev
   token, origin checks, and a client header for unsafe methods.
 - Remote ASR receives audio; remote LLMs receive relevant metadata and transcript text. Both
   require explicit opt-in.
-- v1.0 freezes database schema v6. An unsupported schema is rejected without modifying the
+- v2.0 retains database schema v6. An unsupported schema is rejected without modifying the
   database unless an explicit migration exists.
 - Agents do not receive arbitrary file, network, or shell access. Persistent changes require a
   frozen scope, preview, and approval.

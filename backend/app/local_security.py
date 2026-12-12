@@ -23,13 +23,6 @@ ALLOW_ALL_CORS = os.getenv("AUDUX_ALLOW_ALL_CORS", "").lower() in {
 }
 
 ALLOWED_ORIGINS_ENV = "AUDUX_ALLOWED_ORIGINS"
-TAURI_ORIGINS = frozenset(
-    {
-        "http://tauri.localhost",
-        "https://tauri.localhost",
-        "tauri://localhost",
-    }
-)
 
 
 def _configured_allowed_origins() -> frozenset[str]:
@@ -38,7 +31,7 @@ def _configured_allowed_origins() -> frozenset[str]:
         for value in os.getenv(ALLOWED_ORIGINS_ENV, "").split(",")
         if value.strip()
     }
-    return frozenset(TAURI_ORIGINS | values)
+    return frozenset(values)
 
 
 ALLOWED_CROSS_ORIGINS = _configured_allowed_origins()

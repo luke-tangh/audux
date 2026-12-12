@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from sqlalchemy import event, text
+from sqlalchemy import URL, event, text
 from sqlmodel import SQLModel, Session, create_engine
 
 from .time_utils import utc_now_iso
@@ -55,7 +55,8 @@ COMPONENTS_DIR = APP_DATA_DIR / "components"
 MODELS_DIR = APP_DATA_DIR / "models"
 
 DB_PATH = APP_DATA_DIR / "database.sqlite"
-DATABASE_URL = f"sqlite:///{DB_PATH}"
+# A literal '?' in a directory name must not become a SQLAlchemy query string.
+DATABASE_URL = URL.create("sqlite", database=str(DB_PATH))
 
 engine = create_engine(
     DATABASE_URL,
@@ -95,9 +96,8 @@ def get_session():
         yield session
 
 
-def create_db_and_tables():
-    initialize_runtime_directories()
-    schema_version = _database_schema_version(DB_PATH)
+def require_compatible_database(path: Path) -> None:
+    schema_version = _database_schema_version(path)
     if schema_version is not None and schema_version != CURRENT_SCHEMA_VERSION:
         raise RuntimeError(
             "Database schema version "
@@ -105,6 +105,10 @@ def create_db_and_tables():
             f"(required: {CURRENT_SCHEMA_VERSION}). The database was not modified."
         )
 
+
+def create_db_and_tables():
+    initialize_runtime_directories()
+    require_compatible_database(DB_PATH)
     SQLModel.metadata.create_all(engine)
     _write_current_schema_marker()
     create_current_schema_objects()
@@ -116,14 +120,17 @@ def create_db_and_tables():
         restrict_private_file(path)
 
 
+def open_readonly(path: Path) -> sqlite3.Connection:
+    # Encode URI delimiters in the path before adding SQLite's read-only option.
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+
+
 def _database_schema_version(path: Path) -> int | None:
     """Return the schema version for a current-format database."""
     if not path.exists() or path.stat().st_size == 0:
         return None
 
-    uri = f"file:{path.resolve().as_posix()}?mode=ro"
-
-    with sqlite3.connect(uri, uri=True) as conn:
+    with closing(open_readonly(path)) as conn:
         user_table = conn.execute(
             """
             SELECT 1
@@ -149,10 +156,10 @@ def _database_schema_version(path: Path) -> int | None:
                 "Database schema version marker is missing. The database was not modified."
             )
 
-        rows = conn.execute("SELECT version FROM app_schema WHERE id = 1").fetchall()
-        if len(rows) != 1:
+        rows = conn.execute("SELECT id, version FROM app_schema LIMIT 2").fetchall()
+        if len(rows) != 1 or rows[0][0] != 1 or not isinstance(rows[0][1], int):
             raise RuntimeError("Database schema marker is invalid.")
-        return int(rows[0][0])
+        return rows[0][1]
 
 
 def _verified_sqlite_backup(source_path: Path, destination_path: Path):

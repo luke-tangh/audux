@@ -199,6 +199,8 @@ test.describe("playback queue session", () => {
     };
     await page.addInitScript(({ key }) => {
       if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem("playbackRate", "1.5");
+      window.localStorage.setItem("volume", "0");
       window.localStorage.setItem(
         key,
         JSON.stringify({
@@ -214,6 +216,8 @@ test.describe("playback queue session", () => {
     await expect(page.getByText("已恢复播放队列，并跳过 1 个不可用项目。")).toBeVisible();
     await expect(page.locator(".player-now-card strong")).toHaveText("测试音频 2");
     await expect(page.getByRole("button", { name: "开始播放" })).toBeVisible();
+    await expect(page.locator("audio")).toHaveJSProperty("playbackRate", 1.5);
+    await expect(page.locator("audio")).toHaveJSProperty("volume", 0);
     expect(state.playCountRequests).toBe(0);
 
     await page.getByRole("button", { name: "打开播放队列" }).click();
@@ -247,6 +251,7 @@ test.describe("playback queue session", () => {
 
     await page.reload();
     await page.getByRole("button", { name: "打开播放队列" }).click();
+    await expect(page.locator("audio")).toHaveJSProperty("playbackRate", 1.5);
     await expect(page.locator("#player-queue-popover .queue-title")).toHaveText([
       "测试音频 2",
       "测试音频 1"

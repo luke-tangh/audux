@@ -7,11 +7,16 @@ Audux 将数据库和应用生成内容视为用户数据。自动化测试必�
 
 ## 数据目录
 
+Lite 默认使用 `~/.audux/`。可在启动前设置 `AUDUX_DATA_DIR`，指向专用数据目录的完整路径。
+此设置不会移动原有数据。使用自定义目录时，启动应用、运行 `--stop` 和 `--mcp` 都要指定同一目录。
+请勿将媒体文件夹或主目录本身设为数据目录，Lite 会限制数据目录的访问权限。
+
 默认数据目录结构：
 
 ```text
 ~/.audux/
 ├── database.sqlite
+├── browser-lite.lock
 ├── covers/
 ├── logs/
 ├── exports/
@@ -22,6 +27,11 @@ Audux 将数据库和应用生成内容视为用户数据。自动化测试必�
 ```
 
 - `database.sqlite` 保存资料库记录、设置、Transcript、任务与审计状态。
+- Lite 将主题、语言、侧栏、列表密度、活动中心位置、音量、倍速与播放队列存入 SQLite
+  的 `settings` 表，换端口或浏览器后仍能恢复。播放队列最多保存 500 个音频 ID，
+  重启后保持暂停。旧版本保存在浏览器本地的偏好不会自动迁移。
+- `browser-lite.lock` 用于识别正在运行的 Lite 服务。进程退出时操作系统自动释放锁，
+  文件可以保留。请勿在服务运行时删除它。
 - `covers/`、`logs/`、`exports/` 和 `backups/` 分别存放应用生成的封面、日志、导出和快照。
 - `components/` 保存按版本和平台安装的可选 Whisper companion。
 
@@ -33,9 +43,13 @@ companion 前也会重新计算可执行文件哈希，避免本地组件被替�
 
 原始音频仍位于用户选择的媒体库目录，不会复制进 `~/.audux/`，也不会被 Audux 修改。
 
+Lite 的文件选择窗口在运行 Audux 的计算机上打开，只把所选路径返回本机页面，不上传文件。
+点击“检查更新”时，本机服务会向 `api.github.com` 请求 Audux 公开发布信息。请求不携带
+资料库内容、本地路径或 API Token。版本和平台匹配在本机完成。
+
 ## 稳定 schema 策略
 
-`1.0.0` 冻结数据库 schema v6。`0.9.0-beta.1` 已使用相同 schema，因此升级到稳定版不需要
+Lite 2.0 与 `0.9.0-beta.1`、`1.0.0` 共用数据库 schema v6。切换到 Lite 无需
 转换数据。检测到较旧、较新、无有效 marker 或损坏的数据库时，应用会在建表或写入前拒绝
 启动，原文件保持不变。
 
@@ -51,22 +65,19 @@ companion 前也会重新计算可执行文件哈希，避免本地组件被替�
 - 可用磁盘空间；
 - 是否存在会被切断的活动任务或待审批整理 Run。
 
-提交恢复时会先创建当前数据库的安全快照。Tauri 会重启并切换数据库；browser-lite 会
-保留恢复请求并提示手动重启。目标数据库初始化失败时会自动换回安全快照。
+提交恢复时会先创建当前数据库的安全快照。Lite 会保留恢复请求并提示手动重启。
+若重启时发现当前数据库的 schema 不兼容，Lite 会停止启动，保留当前库和待恢复请求。
+若切换后目标数据库初始化失败，Lite 会自动换回安全快照。
 
 数据库快照不包含原始音频、模型缓存或导出文件。做完整灾难恢复备份时，应另外备份整个
 `~/.audux/` 和原始媒体目录。
 
-桌面版安装更新前会先完成 updater artifact 下载和 Tauri updater 签名验证，再检查扫描、
-ASR、AI、Agent、资料库健康和整理 Run
-均已停止，并创建经过 `PRAGMA quick_check` 与 SHA-256 校验的“升级前自动安全快照”。任何
-检查或快照失败都会中止安装。快照保留在 `backups/`，可在匹配 schema 的应用版本中恢复。
-schema 不兼容且没有显式迁移路径时仍拒绝启动且不修改数据库，不会为了完成更新而绕过
-schema 检查。
+Lite 的“创建升级前安全快照”会检查活动任务、待恢复请求和剩余磁盘空间，在 `backups/`
+中创建并校验数据库快照。此操作仅保护本机数据，仍需自行[校验安装包并更新](getting-started.md#手动更新-lite)。
 
 ## 可移植归档与诊断包
 
-v1.0 归档格式 v1 带版本 manifest 和 SHA-256，覆盖 metadata、Tag、Playlist、保存视图、
+归档格式 v1 带版本 manifest 和 SHA-256，覆盖 metadata、Tag、Playlist、保存视图、
 Transcript revision、章节、质量 issue 与必要的 Agent 审计。导入必须先 dry-run，只接受
 当前 schema，并且只向空资料库执行事务导入；音频记录导入后标为缺失，等待安全重新关联。
 
@@ -76,10 +87,10 @@ Token 或用户绝对路径。
 
 ## 本地 API
 
-独立开发后端默认只监听 `127.0.0.1:8765`；Tauri 与 browser-lite 使用动态回环端口。
+独立开发后端默认只监听 `127.0.0.1:8765`。Lite 使用动态回环端口。
 安全机制包括：
 
-1. CORS 默认只允许 Tauri origin；browser-lite 与 API 严格同源，浏览器开发 origin 必须通过
+1. 默认禁止跨域请求。Lite 与 API 严格同源，浏览器开发 origin 必须通过
    `AUDUX_ALLOWED_ORIGINS` 明确列出。
 2. `POST`、`PUT`、`PATCH`、`DELETE` 要求 `X-Audux-Client: audux`。
 3. 除 `/health`、`/auth/token` 和 API docs 外，请求需要 `X-Audux-Token`。
