@@ -46,6 +46,9 @@ Select **Choose folder** in the onboarding wizard or under Settings > Library. T
 audio file, select **Select** on its File tab. Choosing a path fills in the field. Canceling
 leaves the original value intact. Review the path before adding the folder or submitting the
 relink. You can paste a full local path even if the button is missing or the dialog fails.
+Use an absolute path without `..` segments. If a folder link points outside its parent,
+select the destination folder directly. Relinked files must stay inside a configured library
+after resolving links.
 
 ### Update Lite manually
 

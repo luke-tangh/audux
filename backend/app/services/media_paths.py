@@ -1,4 +1,5 @@
 import mimetypes
+import os
 from pathlib import Path, PurePath
 
 from sqlmodel import Session, select
@@ -31,6 +32,18 @@ def absolute_media_path(value: str) -> PurePath:
     return path
 
 
+def resolve_media_selection(selection: PurePath, base: PurePath) -> Path | None:
+    """Keep the resolved target inside the selected directory, including across links."""
+    if not selection.is_relative_to(base):
+        return None
+    directory = os.path.realpath(base, strict=True)
+    target = os.path.realpath(selection, strict=True)
+    # Include the separator so a sibling with a shared prefix cannot match.
+    if not target.startswith(os.path.join(directory, "")):
+        return None
+    return Path(target)
+
+
 def path_within_configured_root(
     session: Session, path_value: str
 ) -> tuple[Path, LibraryRoot]:
@@ -43,13 +56,9 @@ def path_within_configured_root(
     # inside a matching library, then verify containment again.
     roots = session.exec(select(LibraryRoot)).all()
     for root in sorted(roots, key=lambda item: len(PurePath(item.path).parts), reverse=True):
-        base = PurePath(root.path)
-        if not selection.is_relative_to(base):
-            continue
         try:
-            directory = Path(base).resolve(strict=True)
-            candidate = directory.joinpath(selection.relative_to(base)).resolve(strict=True)
-            if not candidate.is_relative_to(directory):
+            candidate = resolve_media_selection(selection, PurePath(root.path))
+            if candidate is None:
                 continue
             if candidate.is_file():
                 return candidate, root

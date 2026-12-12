@@ -156,6 +156,20 @@ class TestLocalApiSecurity(ApiIntegrationTest):
 
 
 class TestLibraryRootPathRestrictions(ApiIntegrationTest):
+    def test_folder_link_cannot_redirect_import_to_a_sibling_tree(self):
+        selected = self.root_path / "media"
+        selected.mkdir()
+        sibling = self.root_path / "media-other"
+        sibling.mkdir()
+        link = selected / "music"
+        link.symlink_to(sibling, target_is_directory=True)
+        response = self.client.post(
+            "/library-roots", headers=self.auth_headers(include_client=True),
+            json={"path": str(link)},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "library.invalid_directory"
+
     def test_library_root_creation_validates_and_normalizes_directories(self):
         missing = self.root_path / "missing"
         missing_response = self.client.post(
@@ -198,7 +212,8 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         original = library / "original.mp3"
         audio = self.add_audio(original, root_id=root.id)
 
-        outside = self.root_path / "outside.mp3"
+        outside = self.root_path / "library-other" / "outside.mp3"
+        outside.parent.mkdir()
         outside.write_bytes(b"outside")
 
         outside_response = self.client.post(
