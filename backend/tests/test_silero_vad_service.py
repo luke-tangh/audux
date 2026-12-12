@@ -145,3 +145,13 @@ def test_bundled_model_processes_ffmpeg_pcm_end_to_end(tmp_path: Path):
     )
 
     assert intervals == [(0.0, 1.0)]
+
+
+def test_vad_status_does_not_expose_exception_details(monkeypatch):
+    def unavailable():
+        raise RuntimeError("internal model path")
+
+    monkeypatch.setattr(silero_vad_service, "get_session", unavailable)
+    status = get_vad_status()
+    assert not status["available"]
+    assert status["error"] and "internal model path" not in status["error"]

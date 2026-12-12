@@ -149,10 +149,11 @@ def _integrity_error(path: Path) -> str | None:
     try:
         with closing(db.open_readonly(path)) as connection:
             result = connection.execute("PRAGMA quick_check").fetchone()
-    except (OSError, sqlite3.Error) as error:
-        return str(error)
+    except (OSError, sqlite3.Error):
+        logger.exception("Could not check backup integrity")
+        return "Unable to check backup integrity"
     if result is None or result[0] != "ok":
-        return f"quick_check returned {result!r}"
+        return "Backup integrity check failed"
     return None
 
 
@@ -174,8 +175,9 @@ def _write_manifest(snapshot_path: Path, payload: dict[str, Any]) -> None:
 def _schema_state(path: Path) -> tuple[int | None, str | None]:
     try:
         return db._database_schema_version(path), None
-    except (OSError, RuntimeError, sqlite3.Error, ValueError) as error:
-        return None, str(error)
+    except (OSError, RuntimeError, sqlite3.Error, ValueError):
+        logger.exception("Could not read backup schema")
+        return None, "Unable to read backup schema"
 
 
 def _compatibility_error(
@@ -203,7 +205,7 @@ def _snapshot_record(snapshot_path: Path) -> dict[str, Any]:
         schema_error,
     )
     integrity_status = str(manifest.get("integrity_status") or "unchecked")
-    integrity_error = manifest.get("integrity_error")
+    integrity_error = "Backup integrity check failed" if manifest.get("integrity_error") else None
     if integrity_status == "valid" and manifest.get("size_bytes") != stat.st_size:
         integrity_status = "unchecked"
         integrity_error = "Backup size changed after validation"
@@ -397,7 +399,7 @@ def _pending_request() -> dict[str, Any] | None:
     except RuntimeError as error:
         raise ServiceError(
             500,
-            str(error),
+            "Invalid pending database restore request",
             code="backup.restore_state_invalid",
         ) from error
 
@@ -603,6 +605,12 @@ def get_database_restore_status() -> dict[str, Any]:
     except RuntimeError:
         logger.warning("Ignoring invalid database restore result", exc_info=True)
         last_result = None
+    # Existing on-disk records may include internal exception details.
+    if last_result and last_result.get("error"):
+        last_result["error"] = {
+            "rolled_back": "Restore failed. The previous database was recovered.",
+            "rollback_failed": "Database restore and automatic rollback both failed.",
+        }.get(last_result.get("status"), "Database restore failed.")
     return {
         "pending": pending,
         "last_result": last_result,

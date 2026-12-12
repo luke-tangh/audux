@@ -8,6 +8,7 @@ from ..logger import get_logger
 from ..models import AudioItem, LibraryRoot, ScanTask, now_iso
 from ..scanner import scan_library_root
 from .errors import ServiceError
+from .media_paths import absolute_media_path
 from .task_state import get_active_scan_task, is_unique_constraint_error
 
 
@@ -15,11 +16,13 @@ logger = get_logger(__name__)
 
 
 def _validated_library_path(path_value: str) -> str:
-    path = str(Path(path_value).expanduser().resolve())
-
-    if not Path(path).exists() or not Path(path).is_dir():
+    try:
+        path = Path(absolute_media_path(path_value)).resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ServiceError(400, "Invalid directory") from error
+    if not path.is_dir():
         raise ServiceError(400, "Invalid directory")
-    return path
+    return str(path)
 
 
 def _ensure_library_path_available(session: Session, path: str) -> None:

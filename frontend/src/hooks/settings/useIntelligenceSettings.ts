@@ -360,18 +360,17 @@ export function useIntelligenceSettings({
     }
   }
 
-  async function testLlm() {
-    const warning = endpointPrivacyWarning(llm.endpoint);
-    if (warning && !llm.allowRemoteEndpoint) {
-      const ok = await dialog.confirm({
-        title: t("settings.llm.testRemoteTitle"),
-        message: t("settings.llm.testRemoteMessage", { warning }),
-        confirmLabel: t("settings.llm.testContinue"),
-        cancelLabel: t("common.actions.cancel"),
-        tone: "privacy"
-      });
-      if (!ok) return;
+  async function prepareLlmProbe(): Promise<boolean> {
+    if (!endpointPrivacyWarning(llm.endpoint)) return true;
+    if (!llm.allowRemoteEndpoint) {
+      notify?.(t("settings.llm.allowRemoteRequired"), "error");
+      return false;
     }
+    return !llmAutoSave.isDirty || await llmAutoSave.flush();
+  }
+
+  async function testLlm() {
+    if (!(await prepareLlmProbe())) return;
     setLlmTestResult(t("settings.llm.testing"));
     try {
       const result = await api.testLlm({
@@ -406,17 +405,7 @@ export function useIntelligenceSettings({
   }
 
   async function discoverLlmModels(): Promise<string[] | null> {
-    const warning = endpointPrivacyWarning(llm.endpoint);
-    if (warning && !llm.allowRemoteEndpoint) {
-      const ok = await dialog.confirm({
-        title: t("settings.llm.discoverRemoteTitle"),
-        message: t("settings.llm.discoverRemoteMessage", { warning }),
-        confirmLabel: t("settings.llm.discoverContinue"),
-        cancelLabel: t("common.actions.cancel"),
-        tone: "privacy"
-      });
-      if (!ok) return null;
-    }
+    if (!(await prepareLlmProbe())) return null;
     const result = await api.discoverLlmModels({
       endpoint: llm.endpoint.trim(),
       api_key: llm.apiKey || undefined,

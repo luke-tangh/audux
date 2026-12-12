@@ -147,6 +147,8 @@ llm.temperature
 llm.allow_remote_endpoint
 ```
 
+Model discovery and connection tests accept an unsaved loopback address. For a remote provider,
+enable remote access and let the settings save before probing that exact endpoint.
 The connection test probes structured output and tool calling. A provider without tool calling can
 still perform ordinary generation but cannot enter the agent tool-execution path. A non-loopback
 endpoint requires explicit consent and receives relevant audio metadata and transcript text.

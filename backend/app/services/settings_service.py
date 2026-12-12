@@ -1,6 +1,7 @@
 import math
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
+import httpx
 from sqlmodel import Session, select
 
 from ..asr_config import (
@@ -157,29 +158,30 @@ def _validate_asr_values(values: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def _validate_llm_endpoint(endpoint: str) -> str:
+def validate_llm_endpoint(endpoint: str) -> str:
     value = endpoint.strip()
     if not value:
         return ""
 
+    # Use the same URL parser as the outbound client, including for probes.
+    if any(c.isspace() or ord(c) < 32 or c in "\\?#" for c in value):
+        raise _invalid_value("llm.endpoint must be a plain http/https URL")
     try:
-        parsed = urlparse(value)
-        hostname = parsed.hostname
-        parsed.port
-    except ValueError as error:
+        parts = urlsplit(value)
+        parts.port  # Reject invalid port numbers before normalizing the URL.
+        parsed = httpx.URL(value)
+    except (ValueError, httpx.InvalidURL) as error:
         raise _invalid_value("llm.endpoint must be a valid http/https URL") from error
-    if parsed.scheme not in {"http", "https"} or not hostname:
+    if parsed.scheme not in {"http", "https"} or not parsed.host or parsed.port == 0:
         raise _invalid_value("llm.endpoint must be a valid http/https URL")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise _invalid_value(
-            "llm.endpoint must not contain credentials, query or fragment"
-        )
-    return value
+    if parsed.userinfo or parts.username is not None:
+        raise _invalid_value("llm.endpoint must not contain credentials")
+    return str(parsed)
 
 
 def _validate_llm_values(values: dict[str, str]) -> dict[str, str]:
     _require_exact_keys("LLM", values, LLM_SETTING_KEYS)
-    endpoint = _validate_llm_endpoint(values["llm.endpoint"])
+    endpoint = validate_llm_endpoint(values["llm.endpoint"])
 
     try:
         timeout = int(values["llm.timeout"])

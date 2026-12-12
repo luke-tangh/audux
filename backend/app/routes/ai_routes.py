@@ -29,13 +29,15 @@ def enqueue_analyze(audio_id: int, session: Session = Depends(get_session)):
 
 
 @router.post("/ai/test-llm", response_model=LLMTestResponse)
-async def test_llm_config(payload: LLMConfig):
-    return await ai_service.test_llm_config(payload)
+async def test_llm_config(payload: LLMConfig, session: Session = Depends(get_session)):
+    return await ai_service.test_llm_config(session, payload)
 
 
 @router.post("/ai/models", response_model=LLMModelsResponse)
-async def discover_llm_models(payload: LLMModelDiscoveryConfig):
-    return await ai_service.discover_llm_models(payload)
+async def discover_llm_models(
+    payload: LLMModelDiscoveryConfig, session: Session = Depends(get_session)
+):
+    return await ai_service.discover_llm_models(session, payload)
 
 
 @router.get("/ai-tasks", response_model=list[AITaskResponse])

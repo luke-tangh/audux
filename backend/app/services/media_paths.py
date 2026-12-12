@@ -1,10 +1,11 @@
 import mimetypes
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from sqlmodel import Session, select
 
 from ..db import COVERS_DIR
 from ..models import AudioItem, LibraryRoot, now_iso
+from .errors import ServiceError
 
 
 AUDIO_MIME_TYPES = {
@@ -16,6 +17,46 @@ AUDIO_MIME_TYPES = {
 }
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def absolute_media_path(value: str) -> PurePath:
+    """Validate the user's local selection before performing filesystem I/O."""
+    path = PurePath(value)
+    if not value or "\x00" in value or ".." in path.parts:
+        raise ValueError("Invalid media path")
+    if path.parts and path.parts[0] == "~":
+        path = PurePath(Path.home(), *path.parts[1:])
+    if not path.is_absolute():
+        raise ValueError("Select an absolute path")
+    return path
+
+
+def path_within_configured_root(
+    session: Session, path_value: str
+) -> tuple[Path, LibraryRoot]:
+    try:
+        selection = absolute_media_path(path_value)
+    except (ValueError, RuntimeError) as error:
+        raise ServiceError(400, "Invalid audio file path") from error
+
+    # Check the lexical path before touching the file. Resolve symlinks only
+    # inside a matching library, then verify containment again.
+    roots = session.exec(select(LibraryRoot)).all()
+    for root in sorted(roots, key=lambda item: len(PurePath(item.path).parts), reverse=True):
+        base = PurePath(root.path)
+        if not selection.is_relative_to(base):
+            continue
+        try:
+            directory = Path(base).resolve(strict=True)
+            candidate = directory.joinpath(selection.relative_to(base)).resolve(strict=True)
+            if not candidate.is_relative_to(directory):
+                continue
+            if candidate.is_file():
+                return candidate, root
+        except (OSError, RuntimeError, ValueError) as error:
+            raise ServiceError(400, "Invalid audio file path") from error
+        raise ServiceError(400, "Invalid audio file path")
+    raise ServiceError(400, "Audio file path must be within a configured library root")
 
 
 def find_library_root_id_for_path(session: Session, file_path: Path) -> int | None:
