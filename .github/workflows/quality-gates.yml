@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Check indexed files for private keys
+        run: python3 ../scripts/check_private_keys.py
       - name: Setup uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
@@ -30,7 +32,12 @@ jobs:
       - name: Run backend lint and targeted type checks
         run: |
           uv run --locked --group test ruff check app tests *.py
-          uv run --locked --group test mypy app/worker_supervisor.py app/task_runtime.py app/db.py
+          uv run --locked --group test mypy app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
+      - name: Verify frontend API contracts
+        run: uv run --locked python generate_api_types.py --check
+      - name: Test repository scripts
+        working-directory: .
+        run: uv run --locked --group test python -m pytest scripts
       - name: Run backend tests with branch coverage
         run: >-
           uv run --locked --group test python -m pytest tests
@@ -48,7 +55,9 @@ jobs:
           uv run --locked --group test coverage report --include='app/organization_tasks.py' --fail-under=55
           uv run --locked --group test coverage report --include='app/worker_supervisor.py' --fail-under=90
       - name: Run privacy-free retrieval evaluation
-        run: uv run --locked python evals/v0_7/run_retrieval_eval.py
+        run: |
+          uv run --locked python evals/v0_7/run_retrieval_eval.py
+          uv run --locked python evals/v0_7/scale_drill.py
 
   frontend-build:
     name: Frontend typecheck, coverage and build

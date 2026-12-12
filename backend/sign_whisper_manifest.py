@@ -27,11 +27,19 @@ def sign_and_verify_manifest_bytes(
     public_key_pem: bytes,
 ) -> bytes:
     encoded_signature = sign_manifest_bytes(manifest, private_key_pem)
+    verify_manifest_bytes(manifest, encoded_signature, public_key_pem)
+    return encoded_signature
+
+
+def verify_manifest_bytes(
+    manifest: bytes, encoded_signature: bytes, public_key_pem: bytes
+) -> None:
     public_key = serialization.load_pem_public_key(public_key_pem)
     if not isinstance(public_key, Ed25519PublicKey):
         raise ValueError("Whisper manifest verification key must be Ed25519")
-    public_key.verify(base64.b64decode(encoded_signature), manifest)
-    return encoded_signature
+    public_key.verify(
+        base64.b64decode(encoded_signature.strip(), validate=True), manifest
+    )
 
 
 def main() -> None:

@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
 import shutil
+import subprocess
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,6 +92,10 @@ def validate_browser_lite_archive(archive: Path, spec: PlatformSpec) -> None:
 
 def validate_whisper_descriptor(descriptor_path: Path) -> dict:
     descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
+    return _validate_component(descriptor, descriptor_path.parent)
+
+
+def _validate_component(descriptor: dict, directory: Path) -> dict:
     required = {
         "target",
         "asset_name",
@@ -99,7 +106,7 @@ def validate_whisper_descriptor(descriptor_path: Path) -> dict:
         "executable_size",
     }
     if not isinstance(descriptor, dict) or set(descriptor) != required:
-        raise ValueError(f"Invalid Whisper descriptor fields: {descriptor_path.name}")
+        raise ValueError("Invalid Whisper descriptor fields")
 
     target = descriptor["target"]
     matching_specs = [spec for spec in PLATFORMS.values() if spec.target == target]
@@ -113,7 +120,7 @@ def validate_whisper_descriptor(descriptor_path: Path) -> dict:
     if descriptor["executable_name"] != expected_executable:
         raise ValueError(f"Unexpected Whisper executable name for {target}")
 
-    archive = descriptor_path.parent / expected_asset_name
+    archive = directory / expected_asset_name
     if not archive.is_file():
         raise ValueError(f"Whisper archive not found: {expected_asset_name}")
     if descriptor["archive_size"] != archive.stat().st_size:
@@ -150,14 +157,20 @@ def _prepare_empty_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def _platform_files(spec: PlatformSpec, lite_root: Path, whisper_root: Path) -> tuple[Path, Path, Path]:
-    lite = _single_file(lite_root, f"audux-lite-{spec.target}.zip", f"{spec.name} Lite archive")
+def _platform_files(
+    spec: PlatformSpec, lite_root: Path, whisper_root: Path
+) -> tuple[Path, Path, Path]:
+    lite = _single_file(
+        lite_root, f"audux-lite-{spec.target}.zip", f"{spec.name} Lite archive"
+    )
     validate_browser_lite_archive(lite, spec)
     archive = _single_file(
         whisper_root, f"audux-whisper-{spec.target}.zip", f"{spec.name} Whisper archive"
     )
     descriptor = _single_file(
-        whisper_root, f"whisper-component-{spec.target}.json", f"{spec.name} Whisper descriptor"
+        whisper_root,
+        f"whisper-component-{spec.target}.json",
+        f"{spec.name} Whisper descriptor",
     )
     if validate_whisper_descriptor(descriptor)["target"] != spec.target:
         raise ValueError(f"Whisper descriptor target mismatch for {spec.name}")
@@ -183,21 +196,31 @@ def stage_platform(
     return sorted(output_dir.iterdir())
 
 
-def _validate_metadata(metadata_dir: Path, components: dict[str, dict], version: str) -> list[Path]:
+def _validate_metadata(
+    metadata_dir: Path, components: dict[str, dict], version: str
+) -> list[Path]:
     if {item.name for item in metadata_dir.iterdir()} != METADATA_NAMES:
         raise ValueError("Unexpected release metadata files")
-    metadata = [_single_file(metadata_dir, name, name) for name in sorted(METADATA_NAMES)]
-    whisper = json.loads((metadata_dir / "whisper-components.json").read_text(encoding="utf-8"))
+    metadata = [
+        _single_file(metadata_dir, name, name) for name in sorted(METADATA_NAMES)
+    ]
+    whisper = json.loads(
+        (metadata_dir / "whisper-components.json").read_text(encoding="utf-8")
+    )
     if whisper.get("app_version") != version or whisper.get("schema_version") != 1:
         raise ValueError("Whisper component manifest version mismatch")
     if whisper.get("components") != components:
-        raise ValueError("Whisper component manifest does not match the staged archives")
+        raise ValueError(
+            "Whisper component manifest does not match the staged archives"
+        )
     return metadata
 
 
 def _write_checksums(output_dir: Path) -> Path:
     files = sorted(
-        path for path in output_dir.iterdir() if path.is_file() and path.name != CHECKSUMS_NAME
+        path
+        for path in output_dir.iterdir()
+        if path.is_file() and path.name != CHECKSUMS_NAME
     )
     if not files:
         raise ValueError("No release assets available for checksums")
@@ -219,7 +242,9 @@ def assemble_release(
     _prepare_empty_directory(output_dir)
     copied: dict[str, Path] = {}
     components: dict[str, dict] = {}
-    if {item.name for item in input_dir.iterdir()} != {f"audux-{name}" for name in PLATFORMS}:
+    if {item.name for item in input_dir.iterdir()} != {
+        f"audux-{name}" for name in PLATFORMS
+    }:
         raise ValueError("Unexpected set of staged platforms")
 
     for spec in PLATFORMS.values():
@@ -241,6 +266,8 @@ def assemble_release(
 
 
 def verify_checksums(input_dir: Path) -> None:
+    if any(item.is_symlink() or not item.is_file() for item in input_dir.iterdir()):
+        raise ValueError("Expected only regular files in the release directory")
     checksums = input_dir / CHECKSUMS_NAME
     if not checksums.is_file():
         raise ValueError(f"Missing {CHECKSUMS_NAME}")
@@ -279,6 +306,49 @@ def verify_checksums(input_dir: Path) -> None:
             raise ValueError(f"Release checksum mismatch: {name}")
 
 
+def verify_release(
+    input_dir: Path, *, public_key_pem: bytes, version: str, repo: str, source_sha: str
+) -> None:
+    from sign_whisper_manifest import verify_manifest_bytes
+
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise ValueError("Expected the full source commit SHA")
+    verify_checksums(input_dir)
+    manifest = (input_dir / "whisper-components.json").read_bytes()
+    signature = (input_dir / "whisper-components.json.sig").read_bytes()
+    verify_manifest_bytes(manifest, signature, public_key_pem)
+    data = json.loads(manifest)
+    if data.get("app_version") != version or data.get("schema_version") != 1:
+        raise ValueError("Whisper component manifest version mismatch")
+    components = data["components"]
+    if set(components) != EXPECTED_TARGETS:
+        raise ValueError("Unexpected Whisper component targets")
+    for spec in PLATFORMS.values():
+        _validate_component(
+            dict(components[spec.target], target=spec.target), input_dir
+        )
+    # Authenticate all nine assets, including the checksum list, before opening Lite ZIPs.
+    for path in sorted(input_dir.iterdir()):
+        subprocess.run(
+            [
+                "gh",
+                "attestation",
+                "verify",
+                str(path),
+                "--repo",
+                repo,
+                "--signer-workflow",
+                f"{repo}/.github/workflows/release.yml",
+                "--source-digest",
+                source_sha,
+            ],
+            check=True,
+            timeout=90,
+        )
+    for spec in PLATFORMS.values():
+        validate_browser_lite_archive(input_dir / f"audux-lite-{spec.target}.zip", spec)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -296,6 +366,15 @@ def main() -> None:
     verify_parser = subparsers.add_parser("verify")
     verify_parser.add_argument("--input", type=Path, required=True)
 
+    verify_parser.add_argument("--repo", required=True)
+    verify_parser.add_argument("--source-sha", required=True)
+    verify_parser.add_argument(
+        "--public-key", type=Path, help="Trusted Ed25519 public key PEM"
+    )
+
+    checksums_parser = subparsers.add_parser("checksums")
+    checksums_parser.add_argument("--input", type=Path, required=True)
+
     args = parser.parse_args()
     if args.command == "stage":
         staged = stage_platform(args.platform, args.output)
@@ -312,9 +391,25 @@ def main() -> None:
         print("Assembled release assets:")
         for path in assembled:
             print(path)
-    else:
+    elif args.command == "checksums":
         verify_checksums(args.input)
         print(f"Release checksums verified: {args.input}")
+    else:
+        from sign_whisper_manifest import PUBLIC_KEY_ENV
+
+        key = (
+            args.public_key.read_bytes()
+            if args.public_key
+            else os.environ[PUBLIC_KEY_ENV].encode()
+        )
+        verify_release(
+            args.input,
+            public_key_pem=key,
+            version=(REPOSITORY_ROOT / "VERSION").read_text().strip(),
+            repo=args.repo,
+            source_sha=args.source_sha,
+        )
+        print(f"Release checksums, signature and provenance verified: {args.input}")
 
 
 if __name__ == "__main__":
