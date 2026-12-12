@@ -1,3 +1,8 @@
+import hashlib
+import ssl
+from pathlib import Path
+
+import certifi
 from app.platform_target import target_triple
 import build_support
 import build_browser_lite
@@ -8,6 +13,21 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 class TestBuildBackend:
+    def test_rejects_stale_or_untrusted_ca_bundle(self, monkeypatch):
+        bundle = Path(certifi.where()).read_bytes()
+        build_support.validate_ca_bundle(bundle)
+        with pytest.raises(RuntimeError, match="differs"):
+            build_support.validate_ca_bundle(bundle + b"\n")
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=certifi.where())
+        root = context.get_ca_certs(binary_form=True)[0]
+        monkeypatch.setattr(
+            build_support, "REVOKED_TRUST_ANCHOR", hashlib.sha256(root).hexdigest()
+        )
+        with pytest.raises(RuntimeError, match="Unsafe certifi"):
+            build_support.validate_ca_bundle(bundle)
+
     def test_target_triple_rejects_intel_macos(self, monkeypatch):
         monkeypatch.setattr(build_support.platform, "system", lambda: "Darwin")
         monkeypatch.setattr(build_support.platform, "machine", lambda: "x86_64")

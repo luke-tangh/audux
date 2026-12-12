@@ -1,10 +1,13 @@
 """Shared packaging helpers for Lite and the optional Whisper companion."""
 
+import hashlib
 import importlib.util
 import os
 import platform
+import ssl
 from pathlib import Path
 
+import certifi
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -18,6 +21,8 @@ PYTHON_NOTICES_PATH = RELEASE_ASSETS_DIR / "THIRD_PARTY_NOTICES.txt"
 WHISPER_PUBLIC_KEY_PATH = RELEASE_ASSETS_DIR / "whisper_manifest_public_key.pem"
 WHISPER_PUBLIC_KEY_ENV = "AUDUX_WHISPER_MANIFEST_PUBLIC_KEY"
 REQUIRE_WHISPER_SIGNATURE_ENV = "AUDUX_REQUIRE_WHISPER_MANIFEST_SIGNATURE"
+# GHSA-6q48-6c7w-9gw2, emSign ECC Root CA - G3 (DER SHA-256).
+REVOKED_TRUST_ANCHOR = "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b"
 
 
 def exe_suffix() -> str:
@@ -32,6 +37,29 @@ def ensure_pyinstaller_available():
             "PyInstaller is not installed. Sync the build dependencies first:\n"
             "  uv sync --locked --group build"
         ) from e
+
+
+def verify_bundled_certificates(executable: Path) -> None:
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(executable))
+    entries = [key for key in archive.toc if key.replace("\\", "/") == "certifi/cacert.pem"]
+    if len(entries) != 1:
+        raise RuntimeError(f"Expected one certifi bundle in {executable.name}")
+    validate_ca_bundle(archive.extract(entries[0]))
+
+
+def validate_ca_bundle(bundle: bytes) -> None:
+    path = Path(certifi.where())
+    if bundle != path.read_bytes():
+        raise RuntimeError("Packaged CA bundle differs from installed certifi")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=str(path))
+    roots = context.get_ca_certs(binary_form=True)
+    if not roots or any(
+        hashlib.sha256(root).hexdigest() == REVOKED_TRUST_ANCHOR for root in roots
+    ):
+        raise RuntimeError("Unsafe certifi bundle (GHSA-6q48-6c7w-9gw2)")
 
 
 def _env_truthy(value: str | None, default: bool = False) -> bool:

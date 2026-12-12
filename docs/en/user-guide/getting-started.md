@@ -63,8 +63,8 @@ relink. You can paste a full local path even if the button is missing or the dia
 
 ## Development requirements
 
-- Python 3.12; the declared range is `>=3.12,<3.13`
-- [uv](https://docs.astral.sh/uv/)
+- Python 3.12; the declared range is `>=3.12.16,<3.13`
+- [uv](https://docs.astral.sh/uv/) 0.13.6+
 - Node.js 22.22.2+ in the 22.x line, 24.15.0+ in the 24.x line, or 26+
 
 Install Node.js dependencies on the system you are building for. Use a separate

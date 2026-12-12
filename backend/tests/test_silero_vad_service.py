@@ -1,4 +1,5 @@
 import asyncio
+from importlib.metadata import version
 import os
 from pathlib import Path
 import shutil
@@ -109,7 +110,7 @@ def test_bundled_model_checksum_and_cpu_runtime_are_available():
     assert status["available"] is True
     assert status["model_available"] is True
     assert status["provider"] == "CPUExecutionProvider"
-    assert status["runtime_version"] == "1.29.0"
+    assert status["runtime_version"] == version("onnxruntime")
     assert Path(silero_vad_service.MODEL_PATH).stat().st_size > 1_000_000
 
 

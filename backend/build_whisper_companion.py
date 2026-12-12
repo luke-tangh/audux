@@ -13,6 +13,7 @@ from build_support import (
     module_available,
     prepare_python_notices,
     PROJECT_LICENSE_PATH,
+    verify_bundled_certificates,
 )
 
 
@@ -68,6 +69,7 @@ def main() -> None:
     executable = ROOT / "dist" / executable_name
     if not executable.exists():
         raise RuntimeError(f"Whisper companion output not found: {executable}")
+    verify_bundled_certificates(executable)
 
     if platform.system().lower() != "windows":
         executable.chmod(executable.stat().st_mode | 0o111)

@@ -35,7 +35,7 @@ opens your browser. Use **Quit Audux** in the sidebar to stop it. See the
 
 ## Quick start for development
 
-Development requires Python 3.12, [uv](https://docs.astral.sh/uv/), and a supported Node.js
+Development requires Python 3.12.16+ (3.12.x), [uv](https://docs.astral.sh/uv/) 0.13.6+, and a supported Node.js
 version: 22.22.2+ in the 22.x line, 24.15.0+ in the 24.x line, or 26+.
 
 ```bash
