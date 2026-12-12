@@ -29,7 +29,7 @@ from .services.organization_run_service import (
     add_proposal,
     set_stage,
 )
-from .services.transcript_service import enqueue_transcribe
+from .modules.transcript.admission import stage_transcription
 from .services.transcript_validation_service import reconcile_validation_issues
 from .settings_reader import get_setting as _setting
 from .task_runtime import claim_next_pending
@@ -85,7 +85,7 @@ async def _wait_for_transcriptions(run_id: int, targets: list[OrganizationRunTar
             ).first()
             spawned = active is None
             if active is None:
-                active = enqueue_transcribe(session, audio_id)
+                active = stage_transcription(session, audio_id)
             if active.id is None:
                 raise RuntimeError("Transcription task was not persisted")
             task_ids_by_audio[audio_id] = active.id

@@ -20,7 +20,8 @@ from ..media_probe import (
     get_scan_hash_strategy,
     read_audio_metadata,
 )
-from ..search import rebuild_audio_search_index, search_audio_ids_with_meta
+from ..modules.retrieval.indexes import stage_index_refresh
+from ..search import search_audio_ids_with_meta
 from ..time_utils import utc_timestamp_iso
 from .audio_deletion_service import delete_audio_item
 from .audio_query import (
@@ -248,7 +249,7 @@ def update_audio_item(session: Session, audio_id: int, data: dict) -> AudioItem:
     session.add(item)
     try:
         session.flush()
-        rebuild_audio_search_index(session, int(item.id), commit=False)
+        stage_index_refresh(session, int(item.id))
         session.commit()
         session.refresh(item)
     except Exception:
@@ -311,7 +312,7 @@ def relocate_audio_item(
     session.add(item)
     try:
         session.flush()
-        rebuild_audio_search_index(session, int(item.id), commit=False)
+        stage_index_refresh(session, int(item.id))
         session.commit()
         session.refresh(item)
     except Exception:

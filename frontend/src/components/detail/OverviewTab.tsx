@@ -32,7 +32,7 @@ type OverviewTabProps = {
   selectedPlaylistId?: number | null;
   onAddToPlaylist: () => void;
   onExportPlaylist: (format: "json" | "m3u") => void;
-  transcriptLanguage?: string;
+  transcriptLanguage?: string | null;
   isSaving: boolean;
 };
 
@@ -95,7 +95,7 @@ export default function OverviewTab({
   const canUseDetectedLanguage =
     Boolean(detectedLanguage) && detectedLanguage !== String(editing.language || "").trim();
 
-  function originalValue(value?: string) {
+  function originalValue(value?: string | null) {
     return value
       ? t("detail.overview.fileValue", { value })
       : t("detail.overview.noFileValue");

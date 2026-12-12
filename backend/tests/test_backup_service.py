@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from contextlib import closing
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -136,6 +140,18 @@ class TestDatabaseBackupService:
                 ]
             )
             session.commit()
+
+    def test_snapshot_includes_private_settings_but_summary_does_not(self):
+        with Session(self.engine) as session:
+            session.add(Setting(key="llm.api_key", value="synthetic-provider-secret"))
+            session.commit()
+        backup = self.create_backup()
+        assert "synthetic-provider-secret" not in json.dumps(backup)
+        with closing(db.open_readonly(self.backups_dir / backup["id"])) as connection:
+            value = connection.execute(
+                "SELECT value FROM settings WHERE key = ?", ("llm.api_key",)
+            ).fetchone()
+        assert value == ("synthetic-provider-secret",)
 
     def test_snapshot_check_errors_do_not_expose_internal_details(self, monkeypatch):
         def unavailable(path):
@@ -399,3 +415,54 @@ class TestDatabaseBackupService:
         public = backup_service.get_database_restore_status()["last_result"]
         assert "injected" not in public["error"]
         assert public["status"] == "rolled_back"
+
+    @pytest.mark.parametrize("checkpoint", ["replace", "verify", "rollback", "lost_target"])
+    def test_process_exit_during_restore_preserves_last_live_copy(self, checkpoint):
+        self.set_value("old")
+        target = self.create_backup()
+        self.set_value("current")
+        with Session(self.engine) as session:
+            request = backup_service.schedule_database_restore(session, target["id"])
+        self.set_value("latest")
+        self.engine.dispose()
+        worker = """
+import os, sys
+from app import db
+from app.services import backup_service as service
+
+point = sys.argv[1]
+replace = service._replace_database_from_snapshot
+
+def replace_and_exit(path):
+    replace(path)
+    if point in {"replace", "lost_target"} or (point == "rollback" and "pre-restore" in path.name):
+        os._exit(17)
+
+def initialize():
+    if point == "verify":
+        os._exit(17)
+    raise RuntimeError("simulate failed initialization")
+
+db.create_db_and_tables = initialize
+service._replace_database_from_snapshot = replace_and_exit
+service.initialize_database_with_pending_restore()
+"""
+        child = subprocess.run(
+            [sys.executable, "-c", worker, checkpoint],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "AUDUX_DATA_DIR": str(self.data_dir)},
+            timeout=30,
+        )
+        assert child.returncode == 17
+        if checkpoint == "lost_target":
+            (self.backups_dir / target["id"]).unlink()
+        if checkpoint == "rollback":
+            assert "restore_error" not in backup_service.get_database_restore_status()["pending"]
+        backup_service.initialize_database_with_pending_restore()
+        rolled_back = checkpoint in {"rollback", "lost_target"}
+        assert self.get_value() == ("latest" if rolled_back else "old")
+        result = backup_service.get_database_restore_status()["last_result"]
+        assert result["status"] == ("rolled_back" if rolled_back else "succeeded")
+        assert not backup_service.PENDING_RESTORE_PATH.exists()
+        with closing(db.open_readonly(self.backups_dir / request["safety_snapshot_id"])) as safety:
+            assert safety.execute("SELECT value FROM settings").fetchone()[0] == "latest"

@@ -1,19 +1,21 @@
 import json
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, cast
 
+from sqlalchemy import CursorResult, case, update
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from . import db
 from .asr_config import parse_task_input_payload
 from .logger import get_logger
-from .models import AITask, AudioItem, Transcript, TranscriptSegment, now_iso
-from .search import rebuild_audio_search_index
+from .models import AITask, AudioItem, Transcript, now_iso
+from .modules.retrieval.indexes import stage_index_refresh
 from .task_runtime import claim_next_pending
 from .services.task_state import (
     BUSY_AUDIO_TASK_STATUSES as ACTIVE_TASK_STATUSES,
     CANCEL_REQUEST_STATUSES,
+    parse_task_output_payload,
     INTERRUPTED_AI_TASK_STATUSES as INTERRUPTED_TASK_STATUSES,
 )
 
@@ -98,7 +100,7 @@ def get_active_task(
         select(AITask)
         .where(AITask.audio_id == audio_id)
         .where(AITask.task_type == task_type)
-        .where(AITask.status.in_(list(ACTIVE_TASK_STATUSES)))
+        .where(col(AITask.status).in_(list(ACTIVE_TASK_STATUSES)))
     )
 
     if exclude_task_id is not None:
@@ -149,41 +151,90 @@ def _set_audio_task_status_no_commit(
     session.add(audio)
 
 
+def complete_task(session: Session, task_id: int, output: dict) -> None:
+    """Publish task output in the same transaction as its business result."""
+    timestamp = now_iso()
+    changed = session.execute(
+        update(AITask)
+        .where(col(AITask.id) == task_id, col(AITask.status) == "running")
+        .values(
+            status="done",
+            output_payload=json.dumps(output, ensure_ascii=False),
+            updated_at=timestamp,
+            finished_at=timestamp,
+        )
+    )
+    if cast(CursorResult, changed).rowcount != 1:
+        # A cancellation won the race. The caller rolls back the entire result.
+        raise TaskCanceled()
+    task = session.get(AITask, task_id)
+    if task is None:
+        raise TaskCanceled()
+    _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, "done")
+
+
+def stage_retry(session: Session, task: AITask, input_payload: str | None) -> None:
+    """Retry only the observed failed attempt, even with a stale session identity map."""
+    changed = session.execute(
+        update(AITask)
+        .where(
+            col(AITask.id) == task.id,
+            col(AITask.status).in_(["failed", "canceled"]),
+            col(AITask.retry_count) == task.retry_count,
+        )
+        .values(
+            status="pending",
+            input_payload=input_payload,
+            retry_count=task.retry_count + 1,
+            error_message=None,
+            error_code=None,
+            error_params=None,
+            output_payload=None,
+            started_at=None,
+            finished_at=None,
+            updated_at=now_iso(),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if cast(CursorResult, changed).rowcount != 1:
+        raise ActiveTaskConflict()
+    _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, "pending")
+
+
+def request_task_cancel(session: Session, task_id: int) -> AITask | None:
+    """Never overwrite a concurrently committed completion with a stale cancel."""
+    timestamp = now_iso()
+    pending = col(AITask.status) == "pending"
+    changed = session.execute(
+        update(AITask)
+        .where(col(AITask.id) == task_id, col(AITask.status).in_(["pending", "running"]))
+        .values(
+            status=case((pending, "canceled"), else_="cancel_requested"),
+            finished_at=case((pending, timestamp), else_=None),
+            updated_at=timestamp,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    task = session.get(AITask, task_id, populate_existing=True)
+    if task and cast(CursorResult, changed).rowcount:
+        _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, task.status)
+    return task
+
+
 def _task_has_completed_output(session: Session, task: AITask) -> bool:
-    """
-    Backend 异常退出后恢复 running/cancel_requested 任务时使用。
-
-    如果业务结果已经完整落库，则可恢复为 done，避免：
-    - transcript 已生成但 task/audio 被恢复为 failed
-    - AI 描述已写入但 task/audio 被恢复为 failed
-    """
+    # A previous successful run may still have a current transcript/description.
+    # Only an output recorded by this attempt is evidence of completion.
+    payload = parse_task_output_payload(task.output_payload)
     if task.task_type == "transcribe":
-        transcript = session.exec(
-            select(Transcript)
-            .where(Transcript.audio_id == task.audio_id)
-            .where(Transcript.is_current.is_(True))
-        ).first()
-
-        return bool(transcript and transcript.status == "done")
-
-    if task.task_type == "analyze":
-        audio = session.get(AudioItem, task.audio_id)
-
-        if audio and audio.ai_status == "done" and audio.description_ai:
-            return True
-
-        payload = {}
-        if task.output_payload:
-            try:
-                parsed = json.loads(task.output_payload)
-                if isinstance(parsed, dict):
-                    payload = parsed
-            except Exception:
-                payload = {}
-
-        return bool(payload.get("description"))
-
-    return False
+        revision_id = payload.get("revision_id")
+        if type(revision_id) is not int:
+            return False
+        revision = session.get(Transcript, revision_id)
+        return bool(
+            revision and revision.audio_id == task.audio_id
+            and revision.is_current and revision.status == "done"
+        )
+    return task.task_type == "analyze" and bool(payload.get("description"))
 
 
 def recover_interrupted_tasks() -> int:
@@ -199,7 +250,7 @@ def recover_interrupted_tasks() -> int:
 
     with Session(db.engine) as session:
         tasks = session.exec(
-            select(AITask).where(AITask.status.in_(list(INTERRUPTED_TASK_STATUSES)))
+            select(AITask).where(col(AITask.status).in_(list(INTERRUPTED_TASK_STATUSES)))
         ).all()
 
         for task in tasks:
@@ -234,7 +285,7 @@ def recover_interrupted_tasks() -> int:
             )
 
             if final_status == "done":
-                rebuild_audio_search_index(session, task.audio_id, commit=False)
+                stage_index_refresh(session, task.audio_id)
 
             recovered += 1
 
@@ -248,7 +299,7 @@ def recover_interrupted_tasks() -> int:
 def finalize_canceled_task(session: Session, task_id: int):
     session.expire_all()
     task = session.get(AITask, task_id)
-    if not task:
+    if not task or task.status not in ACTIVE_TASK_STATUSES:
         return
 
     task.status = "canceled"

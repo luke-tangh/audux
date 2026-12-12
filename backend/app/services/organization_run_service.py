@@ -9,6 +9,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from ..models import (
+    AITask,
     AudioItem,
     OrganizationAuditEvent,
     OrganizationProposal,
@@ -22,7 +23,8 @@ from ..models import (
     now_iso,
 )
 from ..schemas import AgentScope, OrganizationRunApply, OrganizationRunCreate
-from ..search import rebuild_audio_search_index
+from ..modules.retrieval.indexes import stage_index_refresh
+from ..task_repository import request_task_cancel
 from .errors import ServiceError
 from .retrieval_service import resolve_scope, scope_payload
 from .transcript_service import (
@@ -533,7 +535,7 @@ def apply_run(session: Session, run_id: int, payload: OrganizationRunApply) -> d
                     )
                 )
                 applied += 1
-            rebuild_audio_search_index(session, audio_id, commit=False)
+            stage_index_refresh(session, audio_id)
 
         set_stage(session, run, "apply", "done", processed_count=applied)
         set_stage(session, run, "reindex", "done", processed_count=len(by_audio))
@@ -617,25 +619,10 @@ def cancel_run(session: Session, run_id: int) -> dict:
         for task_id in owned_task_ids
         if not (attached_elsewhere.get(task_id, set()) & other_active_run_ids)
     }
-    if cancelable_task_ids:
-        from ..models import AITask
-
-        tasks = session.exec(
-            select(AITask)
-            .where(AITask.id.in_(cancelable_task_ids))
-            .where(AITask.task_type == "transcribe")
-            .where(AITask.status.in_(["pending", "running", "cancel_requested"]))
-        ).all()
-        for task in tasks:
-            task.status = "cancel_requested" if task.status == "running" else "canceled"
-            task.finished_at = now_iso() if task.status == "canceled" else None
-            task.updated_at = now_iso()
-            session.add(task)
-            audio = session.get(AudioItem, task.audio_id)
-            if audio:
-                audio.transcript_status = task.status
-                audio.updated_at = now_iso()
-                session.add(audio)
+    for task_id in cancelable_task_ids:
+        task = session.get(AITask, task_id)
+        if task and task.task_type == "transcribe":
+            request_task_cancel(session, task_id)
     run.status = "cancel_requested" if run.status == "running" else "canceled"
     run.updated_at = now_iso()
     if run.status == "canceled":

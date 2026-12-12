@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 
 from tests.api_test_support import ApiIntegrationTest
 from app import main as main_module
-from app import task_handlers, tasks
+from app import task_handlers, task_repository, tasks
 from app.asr_config import build_asr_task_payload
 from app.models import AITask, AudioItem, Setting, Transcript, TranscriptSegment
 from app.services.errors import ServiceError
@@ -60,13 +60,11 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             assert next_claimed.id == second.id
             assert tasks.claim_next_pending_task(session) is None
 
-            # A handler that already committed its output wins over a late cancel.
-            claimed.status = "cancel_requested"
-            session.add(claimed)
-            session.commit()
             first_id = first.id
-
-        tasks._mark_task_done(first_id)
+            task_repository.complete_task(session, first.id, {"description": "done"})
+            session.commit()
+            # A late cancellation cannot reverse a committed result.
+            assert task_repository.request_task_cancel(session, first_id).status == "done"
 
         with Session(self.engine) as session:
             finished = session.get(AITask, first_id)
@@ -74,6 +72,43 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             assert finished.status == "done"
             assert finished.finished_at is not None
             assert audio.ai_status == "done"
+
+    def test_cancel_wins_before_a_stale_worker_publishes_results(self):
+        with Session(self.engine) as worker, Session(self.engine) as client:
+            tasks.create_task(worker, self.audio.id, "analyze")
+            claimed = tasks.claim_next_pending_task(worker)
+            task_id = claimed.id
+            audio = worker.get(AudioItem, self.audio.id)
+            task_repository.request_task_cancel(client, task_id)
+            client.commit()
+
+            audio.description_ai = "must be rolled back"
+            with pytest.raises(task_repository.TaskCanceled):
+                task_repository.complete_task(worker, task_id, {"description": audio.description_ai})
+            worker.rollback()
+            tasks.finalize_canceled_task(worker, task_id)
+            assert worker.get(AITask, task_id).status == "canceled"
+            assert worker.get(AITask, task_id).output_payload is None
+            assert worker.get(AudioItem, self.audio.id).description_ai is None
+            assert worker.get(AudioItem, self.audio.id).ai_status == "canceled"
+
+    def test_stale_retry_cannot_reset_a_running_attempt(self):
+        with Session(self.engine) as stale, Session(self.engine) as worker:
+            task = tasks.create_task(stale, self.audio.id, "analyze")
+            task.status = "failed"
+            stale.commit()
+            stale.refresh(task)
+            current = worker.get(AITask, task.id)
+            task_repository.stage_retry(worker, current, current.input_payload)
+            worker.commit()
+            claimed = tasks.claim_next_pending_task(worker)
+            assert claimed.status == "running"
+            with pytest.raises(tasks.ActiveTaskConflict):
+                task_repository.stage_retry(stale, task, task.input_payload)
+            stale.rollback()
+            stale.refresh(task)
+            assert task.status == "running"
+            assert task.retry_count == 1
 
     def test_failure_and_cancel_paths_preserve_structured_error_state(self):
         with Session(self.engine) as session:
@@ -397,6 +432,9 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                     TranscriptSegment.transcript_id == transcript.id
                 )
             ).all()
+            finished = session.get(AITask, snapshot.id)
+            assert finished.status == "done"
+            assert json.loads(finished.output_payload) == {"revision_id": transcript.id}
             assert transcript.full_text == "New transcript"
             assert [segment.text for segment in segments] == ["New transcript"]
             assert len(

@@ -5,12 +5,8 @@ from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ..asr_config import (
-    ASR_PROVIDER_EXTERNAL,
-    ASR_PROVIDER_FASTER_WHISPER,
-    parse_task_input_payload,
-    resolve_asr_task_config,
-)
+from ..asr_config import parse_task_input_payload
+from ..modules.transcript.admission import check_target, validated_payload
 from ..ai_client import (
     call_openai_compatible_chat,
     get_ai_message_content,
@@ -19,17 +15,15 @@ from ..ai_client import (
 )
 from ..local_security import (
     _llm_privacy_warning,
-    ensure_asr_endpoint_allowed,
     ensure_llm_endpoint_allowed,
 )
 from ..logger import get_logger
 from ..models import AITask, AudioItem, Setting, now_iso
 from ..schemas import LLMModelDiscoveryConfig
-from ..task_repository import get_active_task
+from ..task_repository import ActiveTaskConflict, get_active_task, request_task_cancel, stage_retry
 from .errors import ServiceError
 from .settings_service import validate_llm_endpoint
 from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error
-from .whisper_component_service import is_whisper_companion_available
 
 
 logger = get_logger(__name__)
@@ -245,60 +239,19 @@ def retry_ai_task(session: Session, task_id: int) -> AITask:
         if warning:
             logger.warning("Retry analyze uses non-local LLM endpoint: %s", endpoint.value)
 
+    input_payload = task.input_payload
     if task.task_type == "transcribe":
-        try:
-            current_payload = parse_task_input_payload(task.input_payload)
-            asr_config = resolve_asr_task_config(current_payload)
-        except ValueError as e:
-            raise ServiceError(400, str(e)) from e
-
-        if asr_config["provider"] == ASR_PROVIDER_EXTERNAL:
-            warning = ensure_asr_endpoint_allowed(session, asr_config["endpoint"])
-            if warning:
-                logger.warning(
-                    "Retry transcribe uses non-local ASR endpoint: %s",
-                    asr_config["endpoint"],
-                )
-        elif (
-            asr_config["provider"] == ASR_PROVIDER_FASTER_WHISPER
-            and not is_whisper_companion_available()
-        ):
-            raise ServiceError(
-                409,
-                "Whisper component is not installed. Install it from Settings > ASR.",
-            )
-
-        task.input_payload = json.dumps({"asr": asr_config}, ensure_ascii=False)
-
-    task.status = "pending"
-    task.retry_count += 1
-    task.error_message = None
-    task.error_code = None
-    task.error_params = None
-    task.output_payload = None
-    task.started_at = None
-    task.finished_at = None
-    task.updated_at = now_iso()
-    session.add(task)
-
-    audio = session.get(AudioItem, task.audio_id)
-    if audio:
-        if task.task_type == "transcribe":
-            audio.transcript_status = "pending"
-        if task.task_type == "analyze":
-            audio.ai_status = "pending"
-
-        audio.updated_at = now_iso()
-        session.add(audio)
+        check_target(session, task.audio_id)
+        payload = validated_payload(session, parse_task_input_payload(input_payload))
+        input_payload = json.dumps(payload, ensure_ascii=False)
 
     try:
+        stage_retry(session, task, input_payload)
         session.commit()
-    except IntegrityError as e:
+    except (ActiveTaskConflict, IntegrityError) as error:
         session.rollback()
-
-        if is_unique_constraint_error(e):
-            raise ServiceError(409, "Another task is already active") from e
-
+        if isinstance(error, ActiveTaskConflict) or is_unique_constraint_error(error):
+            raise ServiceError(409, "Another task is already active") from error
         raise
 
     session.refresh(task)
@@ -306,38 +259,14 @@ def retry_ai_task(session: Session, task_id: int) -> AITask:
 
 
 def cancel_ai_task(session: Session, task_id: int) -> AITask:
-    task = session.get(AITask, task_id)
+    initial = session.get(AITask, task_id)
+    if initial and initial.status not in BUSY_AUDIO_TASK_STATUSES:
+        raise ServiceError(400, "Task cannot be canceled")
+    task = request_task_cancel(session, task_id)
     if not task:
         raise ServiceError(404, "Task not found")
-
-    if task.status in ["done", "failed", "canceled"]:
+    if task.status not in {"canceled", "cancel_requested"}:
         raise ServiceError(400, "Task cannot be canceled")
-
-    if task.status == "cancel_requested":
-        return task
-
-    task.updated_at = now_iso()
-
-    if task.status == "running":
-        task.status = "cancel_requested"
-        audio_status = "cancel_requested"
-    else:
-        task.status = "canceled"
-        task.finished_at = now_iso()
-        audio_status = "canceled"
-
-    session.add(task)
-
-    audio = session.get(AudioItem, task.audio_id)
-    if audio:
-        if task.task_type == "transcribe":
-            audio.transcript_status = audio_status
-        if task.task_type == "analyze":
-            audio.ai_status = audio_status
-
-        audio.updated_at = now_iso()
-        session.add(audio)
-
     session.commit()
     session.refresh(task)
     return task

@@ -3,7 +3,7 @@ from sqlmodel import Session, select
 
 from ..logger import get_logger
 from ..models import AudioItem, AudioTag, Tag, now_iso
-from ..search import rebuild_audio_search_index
+from ..modules.retrieval.indexes import stage_index_refresh
 from .errors import ServiceError
 
 
@@ -38,8 +38,7 @@ def update_tag(session: Session, tag_id: int, name_value: str | None) -> Tag:
     session.add(tag)
     try:
         session.flush()
-        for audio_id in audio_ids:
-            rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, audio_ids)
         session.commit()
         session.refresh(tag)
     except Exception:
@@ -69,8 +68,7 @@ def delete_tag(session: Session, tag_id: int, force: bool = False) -> dict:
     session.delete(tag)
     try:
         session.flush()
-        for audio_id in affected_audio_ids:
-            rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, affected_audio_ids)
         session.commit()
     except Exception:
         session.rollback()
@@ -121,8 +119,7 @@ def merge_tag(session: Session, source_tag_id: int, target_tag_id: int) -> dict:
     session.delete(source)
     try:
         session.flush()
-        for audio_id in affected_audio_ids:
-            rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, affected_audio_ids)
         session.commit()
         session.refresh(target)
     except Exception:
@@ -151,7 +148,7 @@ def add_tags_to_audio(
 ) -> list[Tag]:
     try:
         result = add_tags_to_audio_no_commit(session, audio_id, tags, source)
-        rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, audio_id)
         session.commit()
         for tag in result:
             session.refresh(tag)
@@ -220,7 +217,7 @@ def remove_audio_tag(session: Session, audio_id: int, tag_id: int) -> dict:
 
     try:
         session.flush()
-        rebuild_audio_search_index(session, audio_id, commit=False)
+        stage_index_refresh(session, audio_id)
         session.commit()
     except Exception:
         session.rollback()

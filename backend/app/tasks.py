@@ -34,36 +34,6 @@ _task_runner_started = False
 _worker_task: asyncio.Task[None] | None = None
 
 
-def _mark_task_done(task_id: int):
-    with Session(db.engine) as session:
-        fresh = session.get(AITask, task_id)
-        if not fresh:
-            return
-
-        # handler 正常返回代表业务结果已经完成。
-        # 如果 UI 刚好请求 cancel，done 赢，避免“结果已落库但任务显示 canceled”。
-        if fresh.status in {"failed", "canceled"}:
-            return
-
-        fresh.status = "done"
-        fresh.finished_at = now_iso()
-        fresh.updated_at = now_iso()
-        session.add(fresh)
-
-        # Keep task/audio status in the same transaction. This fixes the race:
-        # handler commits business output -> UI requests cancel -> worker marks
-        # task done. Without this, task may be done while audio remains
-        # cancel_requested.
-        _set_audio_task_status_no_commit(
-            session,
-            fresh.audio_id,
-            fresh.task_type,
-            "done",
-        )
-
-        session.commit()
-
-
 def _mark_task_failed_or_canceled_after_exception(task_id: int, exc: Exception):
     with Session(db.engine) as session:
         session.expire_all()
@@ -95,6 +65,8 @@ def _mark_task_failed_or_canceled_after_exception(task_id: int, exc: Exception):
         if audio:
             if fresh.task_type == "transcribe":
                 audio.transcript_status = "failed"
+                if fresh.error_code == "audio.file_missing":
+                    audio.is_missing = True
             if fresh.task_type == "analyze":
                 audio.ai_status = "failed"
 
@@ -121,7 +93,6 @@ async def _worker_iteration() -> None:
             await handle_analyze_task(snapshot)
         else:
             raise ValueError(f"Unknown task type: {snapshot.task_type}")
-        _mark_task_done(snapshot.id)
     except TaskCanceled:
         with Session(db.engine) as session:
             finalize_canceled_task(session, snapshot.id)

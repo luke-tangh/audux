@@ -17,7 +17,6 @@ type UseBatchOrganizationParams = {
   tags: Tag[];
   playlists: Playlist[];
   clearSelection: () => void;
-  loadNavigation: () => Promise<void>;
   refresh: () => void;
   notify: Notify;
 };
@@ -37,7 +36,6 @@ export function useBatchOrganization({
   tags,
   playlists,
   clearSelection,
-  loadNavigation,
   refresh,
   notify
 }: UseBatchOrganizationParams) {
@@ -52,7 +50,6 @@ export function useBatchOrganization({
         result.errors.length > 0 ? "info" : "success"
       );
       clearSelection();
-      await loadNavigation();
       refresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), "error");

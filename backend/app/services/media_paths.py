@@ -62,6 +62,8 @@ def path_within_configured_root(
                 continue
             if candidate.is_file():
                 return candidate, root
+        except FileNotFoundError as error:
+            raise ServiceError(400, "Audio file missing") from error
         except (OSError, RuntimeError, ValueError) as error:
             raise ServiceError(400, "Invalid audio file path") from error
         raise ServiceError(400, "Invalid audio file path")
@@ -98,14 +100,16 @@ def mark_audio_missing_if_unavailable_no_commit(
     audio: AudioItem,
 ) -> bool:
     path = Path(audio.file_path)
-    available = path.exists() and path.is_file()
+    available = path.is_file()
+    set_audio_availability(session, audio, available)
+    return available
 
+
+def set_audio_availability(session: Session, audio: AudioItem, available: bool) -> None:
     if audio.is_missing == available:
         audio.is_missing = not available
         audio.updated_at = now_iso()
         session.add(audio)
-
-    return available
 
 
 def mark_audio_missing_if_unavailable(session: Session, audio: AudioItem) -> bool:

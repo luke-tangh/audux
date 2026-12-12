@@ -1,6 +1,6 @@
 import json
 
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..models import ScanTask
 
@@ -36,6 +36,6 @@ def get_active_scan_task(session: Session, root_id: int) -> ScanTask | None:
     return session.exec(
         select(ScanTask)
         .where(ScanTask.root_id == root_id)
-        .where(ScanTask.status.in_(list(ACTIVE_SCAN_TASK_STATUSES)))
+        .where(col(ScanTask.status).in_(list(ACTIVE_SCAN_TASK_STATUSES)))
         .order_by(ScanTask.created_at)
     ).first()

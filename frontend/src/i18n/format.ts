@@ -1,4 +1,4 @@
-export function formatDateTime(value: string | undefined, locale: string): string {
+export function formatDateTime(value: string | null | undefined, locale: string): string {
   if (!value) return "-";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
@@ -8,7 +8,7 @@ export function formatDateTime(value: string | undefined, locale: string): strin
   }).format(date);
 }
 
-export function formatLanguageName(value: string | undefined, locale: string): string {
+export function formatLanguageName(value: string | null | undefined, locale: string): string {
   if (!value) return "";
   const normalized = value.trim().replace("_", "-");
   if (!normalized) return "";

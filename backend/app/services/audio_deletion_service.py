@@ -1,7 +1,7 @@
-from sqlalchemy import text
 from sqlmodel import Session, select
 
 from ..logger import get_logger
+from ..modules.retrieval.indexes import stage_index_refresh
 from ..models import (
     AITask,
     AgentCitation,
@@ -102,14 +102,7 @@ def _delete_audio_relations(session: Session, audio_id: int) -> None:
             session.delete(row)
 
     _delete_transcript_graph(session, audio_id)
-    session.execute(
-        text("DELETE FROM search_index WHERE audio_id = :audio_id"),
-        {"audio_id": audio_id},
-    )
-    session.execute(
-        text("DELETE FROM segment_search_index WHERE audio_id = :audio_id"),
-        {"audio_id": audio_id},
-    )
+    stage_index_refresh(session, audio_id)
 
 
 def _commit_database_deletion(

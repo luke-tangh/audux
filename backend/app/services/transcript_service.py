@@ -1,21 +1,13 @@
 import json
-from pathlib import Path
 from typing import Any
 
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ..asr_config import (
-    ASR_PROVIDER_EXTERNAL,
-    ASR_PROVIDER_FASTER_WHISPER,
-    build_asr_task_payload,
-)
-from ..local_security import ensure_asr_endpoint_allowed
-from ..logger import get_logger
+from ..modules.transcript.admission import stage_transcription
 from ..models import (
     AgentCitation,
-    AITask,
     AudioItem,
     OrganizationProposal,
     OrganizationRunTarget,
@@ -25,20 +17,13 @@ from ..models import (
     TranscriptSegment,
     now_iso,
 )
-from ..search import rebuild_audio_search_index
-from ..task_repository import get_active_task
+from ..modules.retrieval.indexes import stage_index_refresh
 from .download_utils import attachment_headers, srt_time
 from .errors import ServiceError
-from .media_paths import (
-    find_library_root_id_for_path,
-    mark_audio_missing_if_unavailable,
-)
 from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error
 from .transcript_validation_service import reconcile_validation_issues, store_validation_issues
-from .whisper_component_service import is_whisper_companion_available
 
 
-logger = get_logger(__name__)
 _SECRET_KEYS = {"api_key", "authorization", "token", "secret", "password"}
 
 
@@ -152,49 +137,13 @@ def _revision_payload(session: Session, transcript: Transcript) -> dict:
 
 
 def enqueue_transcribe(session: Session, audio_id: int):
-    audio = session.get(AudioItem, audio_id)
-    if not audio:
-        raise ServiceError(404, "Audio not found")
-    if audio.transcript_status in BUSY_AUDIO_TASK_STATUSES or get_active_task(
-        session, audio_id, "transcribe"
-    ):
-        raise ServiceError(409, "Transcribe task is already pending, running or canceling")
-    if not mark_audio_missing_if_unavailable(session, audio):
-        raise ServiceError(400, "Audio file missing")
-    if find_library_root_id_for_path(session, Path(audio.file_path)) is None:
-        raise ServiceError(400, "Audio file path must be within a configured library root")
-
     try:
-        input_payload = build_asr_task_payload(session)
-    except ValueError as error:
-        raise ServiceError(400, str(error)) from error
-    asr_config = input_payload["asr"]
-    if (
-        asr_config["provider"] == ASR_PROVIDER_FASTER_WHISPER
-        and not is_whisper_companion_available()
-    ):
-        raise ServiceError(
-            409,
-            "Whisper component is not installed. Install it from Settings > ASR.",
-        )
-    if asr_config["provider"] == ASR_PROVIDER_EXTERNAL:
-        warning = ensure_asr_endpoint_allowed(session, asr_config["endpoint"])
-        if warning:
-            logger.warning("Transcribe uses non-local ASR endpoint: %s", asr_config["endpoint"])
-
-    task = AITask(
-        audio_id=audio_id,
-        task_type="transcribe",
-        status="pending",
-        input_payload=json.dumps(input_payload, ensure_ascii=False),
-        updated_at=now_iso(),
-    )
-    audio.transcript_status = "pending"
-    audio.updated_at = now_iso()
-    session.add(audio)
-    session.add(task)
-    try:
+        task = stage_transcription(session, audio_id)
         session.commit()
+    except ServiceError as error:
+        if error.code == "audio.file_missing":
+            session.commit()
+        raise
     except IntegrityError as error:
         session.rollback()
         if is_unique_constraint_error(error):
@@ -363,7 +312,7 @@ def create_transcript_revision(
     audio.updated_at = timestamp
     session.add(audio)
     session.flush()
-    rebuild_audio_search_index(session, int(audio.id), commit=False)
+    stage_index_refresh(session, int(audio.id))
     return revision
 
 
@@ -765,6 +714,6 @@ def delete_transcript(session: Session, audio_id: int) -> dict:
     audio.updated_at = now_iso()
     session.add(audio)
     session.flush()
-    rebuild_audio_search_index(session, audio_id, commit=False)
+    stage_index_refresh(session, audio_id)
     session.commit()
     return {"ok": True, "deleted_revisions": len(revisions)}

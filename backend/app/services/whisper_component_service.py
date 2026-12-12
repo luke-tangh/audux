@@ -21,7 +21,7 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..asr_config import (
     ASR_PROVIDER_FASTER_WHISPER,
@@ -477,7 +477,7 @@ def _has_active_local_transcription(session: Session) -> bool:
     tasks = session.exec(
         select(AITask)
         .where(AITask.task_type == "transcribe")
-        .where(AITask.status.in_(list(ACTIVE_TASK_STATUSES)))
+        .where(col(AITask.status).in_(list(ACTIVE_TASK_STATUSES)))
     ).all()
     for task in tasks:
         try:
@@ -552,7 +552,7 @@ async def transcribe_with_whisper_companion(
         "beam_size": beam_size,
         "model_cache_dir": str(WHISPER_MODEL_CACHE_DIR.resolve()),
     }
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     process = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.PIPE,

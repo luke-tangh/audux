@@ -8,7 +8,8 @@ from sqlmodel import Session, select
 
 from ..logger import LOG_FILE, get_logger, read_log_file_redacted, read_log_tail
 from ..models import AudioItem, AudioTag, Tag
-from ..search import rebuild_audio_search_index, search_audio_ids
+from ..modules.retrieval.indexes import stage_index_refresh
+from ..search import search_audio_ids
 from .audio_query import (
     apply_enabled_roots_filter,
     audio_rows_with_tags_dicts,
@@ -120,16 +121,9 @@ def export_metadata_response(
 
 
 def rebuild_all_search_index(session: Session) -> dict:
-    items = session.exec(select(AudioItem)).all()
-    count = 0
-
-    for item in items:
-        rebuild_audio_search_index(session, item.id, commit=False)
-        count += 1
-
-        if count % 200 == 0:
-            session.commit()
-
+    ids = session.exec(select(AudioItem.id).order_by(AudioItem.id)).all()
+    count = len(ids)
+    stage_index_refresh(session, ids)
     session.commit()
 
     logger.info("Search index rebuilt count=%s", count)

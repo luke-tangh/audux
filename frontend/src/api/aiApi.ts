@@ -1,3 +1,4 @@
+import type { AudioTaskStatusResponse } from "./generated";
 import type {
   AITask,
   BatchOrganizationPayload,
@@ -22,6 +23,10 @@ export function createAiApi(context: ApiContext) {
     analyze: (audioId: number) => request<AITask>(`/audio-items/${audioId}/analyze`, {
       method: "POST"
     }),
+    taskStatuses: (audioIds: number[]) => request<AudioTaskStatusResponse[]>(
+      "/audio-items/batch/task-status",
+      { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
+    ),
     batchTranscribe: (audioIds: number[]) => request<BatchTaskResult>(
       "/audio-items/batch/transcribe",
       { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }

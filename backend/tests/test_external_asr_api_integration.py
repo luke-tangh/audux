@@ -107,7 +107,6 @@ class TestExternalAsrFullChain(ApiIntegrationTest):
             snapshot = tasks._snapshot_task(task)
 
         asyncio.run(tasks.handle_transcribe_task(snapshot))
-        tasks._mark_task_done(task_id)
 
         captured = self.captured_request
         assert captured is not None

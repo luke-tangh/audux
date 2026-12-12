@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -6,7 +7,8 @@ from sqlmodel import Session, select
 from tests.api_test_support import ApiIntegrationTest
 from app import tasks
 from app.models import AITask, AudioItem, Transcript
-from app.services import external_asr_service, transcript_service
+from app.modules.transcript import admission
+from app.services import external_asr_service
 from app.services import whisper_component_service
 
 
@@ -19,6 +21,21 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
             self.library / "task-audio.mp3",
             root_id=self.library_root.id,
         )
+
+    def test_batch_task_status_is_bounded_and_omits_missing_ids(self):
+        def request(ids):
+            return self.client.post(
+                "/audio-items/batch/task-status",
+                json={"audio_ids": ids},
+                headers=self.auth_headers(include_client=True),
+            )
+
+        response = request([self.audio.id, self.audio.id, self.audio.id + 1])
+        assert response.status_code == 200, response.text
+        assert response.json() == [
+            {"id": self.audio.id, "transcript_status": "none", "ai_status": "none"}
+        ]
+        assert request(list(range(1, 502))).status_code == 422
 
     def test_settings_and_asr_ai_create_cancel_retry_lifecycle(self):
         settings = {
@@ -185,6 +202,50 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         )
         assert response.status_code == 422
 
+    def test_missing_file_is_marked_only_inside_the_library(self):
+        path = self.library / "task-audio.mp3"
+        path.unlink()
+        headers = self.auth_headers(include_client=True)
+        url = f"/audio-items/{self.audio.id}/transcribe"
+        assert self.client.post(url, headers=headers).json()["detail"]["code"] == "audio.file_missing"
+        with Session(self.engine) as session:
+            audio = session.get(AudioItem, self.audio.id)
+            assert audio.is_missing
+            audio.file_path = str(self.root_path / "outside.mp3")
+            audio.is_missing = False
+            session.commit()
+        assert self.client.post(url, headers=headers).json()["detail"]["code"] == "audio.outside_library"
+        with Session(self.engine) as session:
+            assert not session.get(AudioItem, self.audio.id).is_missing
+
+    def test_detached_audio_blocked_for_batch_retry_and_worker(self, monkeypatch):
+        for key, value in {
+            "asr.provider": "external",
+            "asr.external.endpoint": "http://127.0.0.1:9999/v1",
+            "asr.external.model_name": "fixture",
+        }.items():
+            self.add_setting(key, value)
+        headers = self.auth_headers(include_client=True)
+        queued = self.client.post(f"/audio-items/{self.audio.id}/transcribe", headers=headers).json()
+        with Session(self.engine) as session:
+            from app.services.library_service import delete_library_root
+            delete_library_root(session, self.library_root.id)
+        called = []
+
+        async def record(**kwargs):
+            called.append(True)
+
+        monkeypatch.setattr("app.task_handlers.transcribe_external_audio", record)
+        asyncio.run(tasks._worker_iteration())
+        assert not called
+        with Session(self.engine) as session:
+            assert session.get(AITask, queued["id"]).error_code == "audio.outside_library"
+        retry = self.client.post(f"/ai-tasks/{queued['id']}/retry", headers=headers)
+        assert retry.json()["detail"]["code"] == "audio.outside_library"
+        batch = self.client.post("/audio-items/batch/transcribe", headers=headers, json={"audio_ids": [self.audio.id]})
+        assert batch.json()["created"] == 0
+        assert batch.json()["errors"][0]["audio_id"] == self.audio.id
+
     def test_analyze_prompt_respects_independent_output_language(self):
         context = {
             "title": "Example",
@@ -206,7 +267,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
     def test_local_transcribe_requires_optional_whisper_component(self, monkeypatch):
         monkeypatch.setattr(
-            transcript_service,
+            admission,
             "is_whisper_companion_available",
             lambda: False,
         )
@@ -349,13 +410,14 @@ class TestInterruptedTaskRecovery(ApiIntegrationTest):
                 ),
             ]
             session.add_all(rows)
-            session.add(
-                Transcript(
-                    audio_id=completed_asr_audio.id,
-                    full_text="completed transcript",
-                    status="done",
-                )
+            completed_revision = Transcript(
+                audio_id=completed_asr_audio.id,
+                full_text="completed transcript",
+                status="done",
             )
+            session.add(completed_revision)
+            session.flush()
+            rows[2].output_payload = json.dumps({"revision_id": completed_revision.id})
             session.commit()
             task_ids = [row.id for row in rows]
 
@@ -378,3 +440,16 @@ class TestInterruptedTaskRecovery(ApiIntegrationTest):
             assert session.get(AudioItem, canceled_audio.id).ai_status == 'canceled'
             assert session.get(AudioItem, completed_asr_audio.id).transcript_status == 'done'
             assert session.get(AudioItem, completed_ai_audio.id).ai_status == 'done'
+
+    @pytest.mark.parametrize("status,expected", [("running", "failed"), ("cancel_requested", "canceled")])
+    def test_previous_revision_cannot_complete_interrupted_attempt(self, status, expected):
+        audio = self.add_audio(self.root_path / "repeat.mp3", root_id=None, transcript_status=status)
+        with Session(self.engine) as session:
+            session.add(Transcript(audio_id=audio.id, full_text="old result"))
+            session.add(AITask(audio_id=audio.id, task_type="transcribe", status=status))
+            session.commit()
+        assert tasks.recover_interrupted_tasks() == 1
+        with Session(self.engine) as session:
+            assert session.exec(select(AITask.status)).one() == expected
+            assert session.exec(select(Transcript.full_text)).one() == "old result"
+            assert session.get(AudioItem, audio.id).transcript_status == expected
