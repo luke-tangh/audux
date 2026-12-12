@@ -126,7 +126,7 @@ async def local_request_guard(request: Request, call_next):
     """
     本地 API 防护。
 
-    - Origin 必须与本机 API 同源、属于 Tauri，或由配置显式允许。
+    - Origin 必须与本机 API 同源，或由配置显式允许。
     - unsafe method 必须携带固定本地客户端 header，防普通 CSRF form。
     - 除 health/auth/docs 外，所有 API 需要本地 token。
     - 媒体、封面、导出等 GET 可用 query token，方便 <audio>/<img>/window.open。

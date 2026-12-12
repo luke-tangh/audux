@@ -210,6 +210,8 @@ test.describe("MD3 accessibility behavior", () => {
     await expect(dialog).toBeVisible();
     const folder = page.getByRole("textbox", { name: /音频文件夹|Audio folder/ });
     await expect(folder).toBeFocused();
+    await expect(folder).toHaveAttribute("placeholder", /粘贴|Paste/);
+    await expect(dialog.getByRole("button", { name: /选择文件夹|Choose folder/ })).toHaveCount(0);
     await expect(page.locator(".main-shell")).toHaveAttribute("inert", "");
 
     await folder.press("Shift+Tab");

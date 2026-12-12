@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../preferences";
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { messages } from "./catalog";
@@ -33,7 +34,7 @@ export function resolveLanguage(preference: UiLanguagePreference): UiLanguage {
 
 export function storedLanguagePreference(): UiLanguagePreference {
   try {
-    return normalizeLanguagePreference(window.localStorage.getItem(UI_LANGUAGE_STORAGE_KEY));
+    return normalizeLanguagePreference(preferenceStorage.getItem(UI_LANGUAGE_STORAGE_KEY));
   } catch {
     return "system";
   }

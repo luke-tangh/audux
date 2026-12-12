@@ -13,8 +13,7 @@ export function useBackendReady() {
 
     let lastError: unknown = null;
 
-    // PyInstaller onefile sidecar can take noticeably longer on first launch,
-    // especially with native ASR dependencies bundled. Wait up to ~60s.
+    // Allow up to a minute for a local backend restart.
     for (let attempt = 0; attempt < 120; attempt += 1) {
       try {
         await api.health();

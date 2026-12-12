@@ -7,18 +7,16 @@
 
 ## 支持平台
 
-正式安装包在目标操作系统原生构建，不跨平台复制 sidecar：
+各平台分别构建 Lite ZIP 和可选的 Whisper ZIP。使用时需要本机浏览器。
 
-| 平台 | v1.0 支持范围 | 发布物 |
+| 平台 | 目标 | ZIP 文件名后缀 |
 | --- | --- | --- |
-| Linux | x86_64，具有 WebKitGTK 4.1 的现代发行版 | AppImage、DEB、RPM、browser-lite |
-| Windows | Windows 10/11 x86_64，WebView2 Runtime | NSIS、browser-lite |
-| macOS | macOS 14 或更高版本，Apple Silicon | DMG、browser-lite |
+| Linux | x86_64 | `x86_64-unknown-linux-gnu.zip` |
+| Windows 10/11 | x86_64 | `x86_64-pc-windows-msvc.zip` |
+| macOS 14+ | Apple Silicon | `aarch64-apple-darwin.zip` |
 
-v1.0 不支持 Intel Mac，也不发布 macOS x86_64 安装包、browser-lite 或 Whisper component。
-
-Windows 安装包暂未做 Authenticode 签名，macOS 安装包暂未做 Developer ID 签名或公证；
-系统可能显示未知发布者提示。Tauri 应用内更新仍必须通过项目 updater 密钥签名验证。
+Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证。请按[手动更新指南](../user-guide/getting-started.md#手动更新-lite)
+先校验 ZIP，再替换 Lite 程序。历史版本的发布文件保持原样。
 
 ## 数据与格式
 

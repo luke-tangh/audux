@@ -916,6 +916,31 @@ async function openSettings(page: Page) {
 }
 
 test.describe("v0.5 management workflows", () => {
+  test("accepts paths without native file pickers in the browser", async ({ page }) => {
+    await mockManagementApi(page, createMockState());
+    await page.goto("/");
+    await page.getByRole("listitem", { name: "音频：测试音频 1" }).click();
+    await page.getByRole("tab", { name: "文件", exact: true }).click();
+    const file = page.getByRole("textbox", { name: "新的音频文件路径" });
+    await expect(file).toBeEditable();
+    await expect(page.getByRole("button", { name: "选择", exact: true })).toHaveCount(0);
+    const relocate = page.getByRole("button", { name: "重新定位文件" });
+    await file.fill("  ");
+    await expect(relocate).toBeDisabled();
+    await file.fill("/library/episode.wav");
+    await expect(relocate).toBeEnabled();
+    await expect(page.locator('input[type="file"][accept*="image/"]')).toHaveCount(1);
+
+    await openSettings(page);
+    const folder = page.getByRole("textbox", { name: "资料库路径" });
+    await expect(folder).toBeEditable();
+    await expect(page.getByRole("button", { name: "选择文件夹" })).toHaveCount(0);
+    const add = page.getByRole("button", { name: "添加目录" });
+    await expect(add).toBeDisabled();
+    await folder.fill("/library/new");
+    await expect(add).toBeEnabled();
+  });
+
   test("keeps the library workspace usable across compact desktop sizes", async ({
     page
   }) => {
@@ -1442,10 +1467,10 @@ test.describe("v0.5 management workflows", () => {
     const restoreDialog = page.getByRole("dialog", { name: "恢复数据库快照？" });
     await expect(restoreDialog).toContainText("不会修改或删除磁盘上的原始音频");
     await expect(restoreDialog).toContainText("自动换回恢复前安全快照");
-    await restoreDialog.getByRole("button", { name: "创建安全快照并重启" }).click();
+    await restoreDialog.getByRole("button", { name: "创建安全快照并安排恢复" }).click();
 
     const restartDialog = page.getByRole("dialog", { name: "需要重启应用" });
-    await expect(restartDialog).toContainText("browser-lite 无法自行重启");
+    await expect(restartDialog).toContainText("Ctrl+C");
     await restartDialog.getByRole("button", { name: "知道了" }).click();
     await expect(page.getByText("数据库恢复等待重启")).toBeVisible();
 

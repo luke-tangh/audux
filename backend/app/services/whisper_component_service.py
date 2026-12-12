@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import platform
 import shutil
 import stat
 import subprocess
@@ -31,6 +30,7 @@ from ..asr_config import (
 )
 from ..db import COMPONENTS_DIR, MODELS_DIR
 from ..models import AITask
+from ..platform_target import target_triple
 from ..time_utils import utc_now_iso
 from ..version import APP_VERSION
 from .errors import ServiceError
@@ -69,26 +69,10 @@ _install_state = {
 
 
 def whisper_target_triple() -> str:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-
-    if system == "windows":
-        return (
-            "aarch64-pc-windows-msvc"
-            if machine in {"arm64", "aarch64"}
-            else "x86_64-pc-windows-msvc"
-        )
-    if system == "darwin":
-        if machine in {"arm64", "aarch64"}:
-            return "aarch64-apple-darwin"
-        raise ServiceError(400, "Audux v1 supports macOS on Apple Silicon only")
-    if system == "linux":
-        return (
-            "aarch64-unknown-linux-gnu"
-            if machine in {"arm64", "aarch64"}
-            else "x86_64-unknown-linux-gnu"
-        )
-    raise ServiceError(400, f"Unsupported Whisper component platform: {system} {machine}")
+    try:
+        return target_triple()
+    except RuntimeError as error:
+        raise ServiceError(400, str(error)) from error
 
 
 def _executable_name() -> str:
@@ -453,6 +437,11 @@ def get_whisper_component_status() -> dict:
         "total_bytes": install_state["total_bytes"],
         "error_message": install_state["error_message"],
     }
+
+
+def whisper_install_active() -> bool:
+    with _state_lock:
+        return _install_state["status"] in {"downloading", "installing"}
 
 
 def start_whisper_component_install() -> dict:

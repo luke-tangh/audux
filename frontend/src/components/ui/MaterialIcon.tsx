@@ -2,6 +2,8 @@ import { useId } from "react";
 import type { HTMLAttributes } from "react";
 
 const ICON_PATHS = {
+  power:
+    "M11 2h2v10h-2zM7 4.5 8.2 6.1a7 7 0 1 0 7.6 0L17 4.5a9 9 0 1 1-10 0Z",
   add:
     "M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6V5Z",
   arrow_forward:

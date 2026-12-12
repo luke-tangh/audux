@@ -18,7 +18,6 @@ vi.mock("../api", () => ({
   endpointPrivacyWarning: () => null,
   ApiError: class ApiError extends Error {}
 }));
-vi.mock("../tauri", () => ({ pickAudioFile: vi.fn() }));
 vi.mock("./detail/DetailHero", () => ({ default: () => <div>detail-hero</div> }));
 vi.mock("./detail/OverviewTab", () => ({
   default: ({ editing }: { editing: Partial<AudioItem> }) => (

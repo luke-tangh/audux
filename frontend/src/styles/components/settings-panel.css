@@ -174,34 +174,12 @@
   background: var(--md-sys-color-success-container);
 }
 
-.settings-panel .update-available > div:first-child {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.settings-panel .update-available pre {
-  max-height: 180px;
-  overflow: auto;
-  margin: 0;
-  padding: 12px;
-  white-space: pre-wrap;
+.settings-panel .update-available code {
   overflow-wrap: anywhere;
-  color: var(--md-sys-color-on-surface-variant);
-  border-radius: var(--md-sys-shape-corner-medium);
-  background: var(--md-sys-color-surface-container-high);
-  font: inherit;
 }
 
-.settings-panel .update-progress {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-}
-
-.settings-panel .update-progress progress {
-  width: 100%;
+.settings-panel .update-available > button {
+  justify-self: start;
 }
 
 .settings-panel .update-error {

@@ -2,8 +2,7 @@
 
 [开发与贡献](README.md) · [中文文档首页](../README.md) · [English](../../en/contributing/development.md) · 简体中文
 
-Audux 包含 React 前端、FastAPI backend 和 Tauri host 三层。行为应由所属层实现；跨层功能
-需要同步更新 API schema、共享 TypeScript 类型、实现和测试。
+Audux Lite 在同一本机进程中提供 React 前端和 FastAPI 服务。跨层改动需要同步更新 API schema、共享 TypeScript 类型、实现和测试。
 
 ## 仓库分层
 
@@ -15,9 +14,8 @@ Audux 包含 React 前端、FastAPI backend 和 Tauri host 三层。行为应由
 | `backend/app/services/` | 可复用业务逻辑与安全边界 |
 | `backend/app/tasks.py` | 后台任务生命周期、取消与中断恢复 |
 | `backend/tests/` | pytest 单元与 API 集成测试 |
-| `frontend/src-tauri/` | Tauri 命令、backend 进程生命周期与打包 |
-
-更细的文件职责与编码约束见仓库根目录的 [`AGENTS.md`](../../../AGENTS.md)。
+| `backend/run_browser_lite.py` | 本机监听、浏览器启动、退出和 MCP |
+| `backend/build_browser_lite.py` | Lite 可执行文件与 ZIP 打包 |
 
 ## 安装依赖
 
@@ -46,15 +44,12 @@ AUDUX_ALLOWED_ORIGINS=http://127.0.0.1:5173 \
 # Frontend；默认 127.0.0.1:5173
 cd frontend
 npm run dev
-
-# Tauri（需要原生依赖）
-cd frontend
-npm run tauri:dev
 ```
 
-可用 `AUDUX_API_PORT` 改变独立 backend 端口。`AUDUX_ALLOWED_ORIGINS` 是逗号分隔的精确
-浏览器开发白名单，不能替换为所有 localhost 端口。新的前端行为必须继续通过 `src/api.ts`
-和 Tauri 的动态 backend URL 获取地址，不能硬编码 `8765`。
+Vite 和 FastAPI 分别在两个终端运行。开发客户端默认连接 8765 端口。
+单独测试 API 时，可设置 `AUDUX_API_PORT=0` 自动选择空闲端口并在终端显示地址。
+`AUDUX_ALLOWED_ORIGINS` 只填写准确的开发页面来源。要验证打包后的流程，在 `frontend/`
+运行 `npm run build` 和 `npm run preview`。Lite 在 `src/api.ts` 使用页面来源，无需配置跨域访问。
 
 ## Backend 验证
 
@@ -108,24 +103,6 @@ npm run test:visual
 
 视觉测试默认 mock 本地 API；失败产物不得包含真实 Token、API Key、用户媒体或数据库。
 
-## Rust / Tauri 验证
-
-从 `frontend/src-tauri/` 执行：
-
-```bash
-cargo test --locked
-cargo check --locked
-
-# 需要 cargo-deny；CI 使用固定版本执行同一门禁
-cd ../..
-cargo deny --manifest-path frontend/src-tauri/Cargo.toml --locked check advisories
-```
-
-这些命令不等同于完整 Tauri 打包。若缺少 WebKitGTK 等平台依赖，应准确报告跳过的构建，
-并继续完成仍有意义的前端和 Rust 检查。`deny.toml` 中的公告例外必须同时有
-[风险记录](../reference/security-advisories.md)、复核期限和跟踪项；不得为了通过门禁加入
-无期限忽略。
-
 ## 按改动选择检查
 
 | 改动 | 最低验证 |
@@ -135,8 +112,6 @@ cargo deny --manifest-path frontend/src-tauri/Cargo.toml --locked check advisori
 | Frontend 样式 | typecheck、build；显著布局再跑 Playwright |
 | API 契约 | Backend tests + Frontend Vitest、typecheck、build |
 | 数据库、任务、安全、路径、Token | 聚焦回归测试 + 完整 backend coverage |
-| Rust / Tauri | 聚焦 Rust tests + `cargo check --locked` |
-| 发布 / sidecar | 在目标 OS 构建 sidecar 和 Tauri bundle |
+| 打包和发布 | 在各目标系统[构建 Lite 与 Whisper](building.md)并校验两个 ZIP |
 
-提交前运行 `git diff --check`。不要提交 `frontend/dist/`、`frontend/node_modules/`、
-`frontend/src-tauri/binaries/`、`frontend/src-tauri/target/` 或 PyInstaller `build/`、`dist/`。
+提交前运行 `git diff --check`。不要提交 `frontend/dist-lite/`、`frontend/node_modules/` 或 PyInstaller 的 `build/`、`dist/` 产物。

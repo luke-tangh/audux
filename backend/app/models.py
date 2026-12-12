@@ -361,7 +361,7 @@ class AgentCitation(SQLModel, table=True):
 
 
 class AgentOperationPlan(SQLModel, table=True):
-    """Frozen low-risk write plan that requires a one-time desktop approval."""
+    """Frozen low-risk write plan that requires a one-time approval in Audux."""
 
     __tablename__ = "agent_operation_plans"
 

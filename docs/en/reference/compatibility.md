@@ -9,20 +9,17 @@ capabilities, and breaking public-contract changes require a new major version.
 
 ## Supported platforms
 
-Release packages are built natively on each target OS; sidecars are never copied across platforms.
+Each platform builds the Lite ZIP and optional Whisper ZIP natively. Use a current browser.
 
-| Platform | v1.0 support | Artifacts |
+| Platform | Target | ZIP suffix |
 | --- | --- | --- |
-| Linux | x86_64 on a modern distribution with WebKitGTK 4.1 | AppImage, DEB, RPM, browser-lite |
-| Windows | Windows 10/11 x86_64 with WebView2 Runtime | NSIS, browser-lite |
-| macOS | macOS 14 or newer on Apple Silicon | DMG, browser-lite |
+| Linux | x86_64 | `x86_64-unknown-linux-gnu.zip` |
+| Windows 10/11 | x86_64 | `x86_64-pc-windows-msvc.zip` |
+| macOS 14+ | Apple Silicon | `aarch64-apple-darwin.zip` |
 
-v1.0 does not support Intel Macs and does not publish macOS x86_64 installers, browser-lite, or
-Whisper components.
-
-Windows packages are not currently Authenticode-signed; macOS packages are not Developer ID-signed
-or notarized. The OS may warn about an unknown publisher. In-app Tauri updates still require a valid
-project updater signature.
+Windows builds lack Authenticode signatures. macOS builds lack Developer ID signing and
+notarization. Follow the [manual update guide](../user-guide/getting-started.md#update-lite-manually)
+and verify the ZIP checksum before replacing Lite. Historical releases retain their original assets.
 
 ## Data and formats
 

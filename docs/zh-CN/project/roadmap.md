@@ -173,7 +173,7 @@ v0.6–v0.8 默认不依赖 LangGraph、Pydantic AI、Temporal 等运行时。�
 
 持续验证要求：
 
-- Linux、Windows、macOS 安装包和 browser-lite 完成 clean-install smoke test。
+- Linux、Windows、macOS 的 Lite 压缩包 完成 clean-install smoke test。
 - 非当前 schema 在不修改原数据库的前提下被拒绝。
 - 默认端口被占用、最后窗口关闭、任务取消时的后端 / companion 生命周期正确。
 - v0.x 验证只保留 artifacts，不创建公开 Release。
@@ -373,9 +373,9 @@ v0.6–v0.8 默认不依赖 LangGraph、Pydantic AI、Temporal 等运行时。�
 ### A3.4：发布硬化
 
 - 分离 ASR、索引和 Agent 执行资源，定义并发、优先级、内存上限、暂停和退出语义。
-- 对 Tauri、browser-lite 和 MCP 执行长期运行、休眠恢复、端口冲突、Provider 断连和大
+- 对 Lite 和 MCP 执行长期运行、休眠恢复、端口冲突、Provider 断连和大
   资料库测试。
-- 在 Linux、Windows、macOS 目标系统验证 PyInstaller sidecar、可选模型组件和 MCP
+- 在 Linux、Windows、macOS 目标系统验证 Lite 可执行文件、可选模型组件和 MCP
   入口；不把调试 placeholder 打入发布包。
 - 对工具 schema、权限矩阵、Prompt Injection、范围泄漏、审批重放、日志脱敏和路径边界
   完成独立安全复核。
@@ -422,7 +422,7 @@ v1.0 是质量和兼容门槛，没有堆叠新的大型 Agent 能力。其发�
   发布说明、签名和汇总产物。
 - 继续改善大资料库的启动、扫描、搜索、播放和任务资源上限；诊断仍默认本地生成并脱敏。
 - 在具备项目身份和安全密钥管理条件后，引入 Windows Authenticode 与 Apple Developer ID
-  签名、公证，不以平台签名替代 Tauri updater 签名。
+  签名、公证。Whisper 清单继续单独验签。
 - 补丁版本保持数据库 schema v6、归档格式 v1 和已发布 Provider/MCP 契约兼容。
 
 退出条件：补丁版本可在三个目标平台完成安装、应用内升级和已文档化回滚；没有已知数据

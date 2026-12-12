@@ -13,9 +13,8 @@ function requestHeaders(fetchMock: ReturnType<typeof vi.fn>, callIndex: number) 
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
-  vi.doUnmock("@tauri-apps/api/core");
-  delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   vi.resetModules();
 });
 
@@ -409,14 +408,14 @@ describe("local API client", () => {
     });
   });
 
-  it("normalizes the dynamic backend URL supplied by Tauri", async () => {
-    const invoke = vi.fn().mockResolvedValue("http://127.0.0.1:49152///");
-    vi.doMock("@tauri-apps/api/core", () => ({ invoke }));
-    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-
-    const { ensureApiBase } = await import("./api");
-    await expect(ensureApiBase()).resolves.toBe("http://127.0.0.1:49152");
-    expect(invoke).toHaveBeenCalledWith("backend_base_url");
+  it("uses the page origin for both Lite requests and media", async () => {
+    vi.stubEnv("PROD", true);
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: "ok" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { api } = await import("./api");
+    await api.health();
+    expect(fetchMock.mock.calls[0][0]).toBe(window.location.origin + "/health");
+    expect(new URL(api.audioFileUrl(7)).origin).toBe(window.location.origin);
   });
 
   it("encodes managed database backup ids in maintenance requests", async () => {

@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../preferences";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import i18n, { applyDocumentLanguage, resolveLanguage, storedLanguagePreference, UI_LANGUAGE_STORAGE_KEY } from "./index";
@@ -25,7 +26,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   const setLanguagePreference = useCallback((preference: UiLanguagePreference) => {
     setPreference(preference);
     try {
-      window.localStorage.setItem(UI_LANGUAGE_STORAGE_KEY, preference);
+      preferenceStorage.setItem(UI_LANGUAGE_STORAGE_KEY, preference);
     } catch {
       // The selected language still applies when storage is unavailable.
     }

@@ -1,3 +1,5 @@
+import { BROWSER_LITE_MODE } from "./runtime";
+import { preferenceStorage } from "./preferences";
 import {
   createContext,
   useCallback,
@@ -40,7 +42,7 @@ function storedThemeMode(): ThemeMode {
   if (typeof window === "undefined") return "system";
 
   try {
-    return normalizeThemeMode(window.localStorage.getItem(STORAGE_KEY));
+    return normalizeThemeMode(preferenceStorage.getItem(STORAGE_KEY));
   } catch {
     return "system";
   }
@@ -51,6 +53,7 @@ function resolveTheme(mode: ThemeMode): ResolvedTheme {
 }
 
 function initialThemeMode(): ThemeMode {
+  if (BROWSER_LITE_MODE) return storedThemeMode();
   if (typeof document === "undefined") return "system";
 
   return normalizeThemeMode(
@@ -59,6 +62,7 @@ function initialThemeMode(): ThemeMode {
 }
 
 function initialResolvedTheme(mode: ThemeMode): ResolvedTheme {
+  if (BROWSER_LITE_MODE) return resolveTheme(mode);
   if (typeof document === "undefined") return "dark";
 
   const bootstrappedTheme = document.documentElement.dataset.theme;
@@ -81,7 +85,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setThemeModeState(mode);
 
     try {
-      window.localStorage.setItem(STORAGE_KEY, mode);
+      preferenceStorage.setItem(STORAGE_KEY, mode);
     } catch {
       // The active theme still applies when storage is unavailable.
     }

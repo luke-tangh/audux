@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       signed_preflight:
-        description: Build and sign a release candidate from main without publishing or manual approval
+        description: Build a main-branch candidate with a signed Whisper manifest without publishing
         required: true
         default: false
         type: boolean
@@ -33,7 +33,7 @@ jobs:
       version: ${{ steps.context.outputs.version }}
     steps:
       - name: Checkout complete history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
       - name: Fetch main for release ancestry validation
@@ -54,7 +54,7 @@ jobs:
           --main-ref origin/main
           --github-output "${GITHUB_OUTPUT}"
 
-  build-tauri:
+  build-lite:
     name: Build ${{ needs.release-context.outputs.mode }} artifacts on ${{ matrix.name }}
     needs: [quality-gates, release-context]
     runs-on: ${{ matrix.os }}
@@ -78,17 +78,10 @@ jobs:
             os: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
-      - name: Install Linux Tauri dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            rpm
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # The Linux upgrade rehearsal reads the two historical backends via git archive.
+          fetch-depth: ${{ matrix.name == 'linux-x64' && '0' || '1' }}
       - name: Setup uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
@@ -97,7 +90,7 @@ jobs:
       - name: Install backend build dependencies
         run: uv sync --locked --group build
       - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -107,69 +100,20 @@ jobs:
         run: npm ci
       - name: Build browser-lite frontend
         working-directory: frontend
-        run: npm run build:browser-lite
+        run: npm run build
       - name: Build browser-lite executable
         run: uv run --locked --group build python backend/build_browser_lite.py
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: "1.97.1"
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.1
-        with:
-          workspaces: frontend/src-tauri -> target
-      - name: Build unsigned Tauri app
-        if: needs.release-context.outputs.mode == 'unsigned'
-        working-directory: frontend
-        run: npm run tauri:build
-      - name: Prepare signed updater configuration
-        if: needs.release-context.outputs.mode == 'signed'
-        working-directory: frontend
-        env:
-          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
-        run: node scripts/prepare-updater-config.mjs
-      - name: Build Tauri app with signed updater artifacts
-        if: needs.release-context.outputs.mode == 'signed' && runner.os != 'macOS'
-        working-directory: frontend
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri:build -- --config src-tauri/tauri.release.conf.json
-      - name: Build macOS app with signed updater artifacts
-        if: needs.release-context.outputs.mode == 'signed' && runner.os == 'macOS'
-        working-directory: frontend
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        # Tauri's DMG bundler can fail transiently on hosted macOS runners. Keep
-        # verbose output for diagnosis and retry only the affected platform.
-        run: |
-          set -euo pipefail
-          max_attempts=3
-
-          for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-            if npm run tauri:build -- --verbose --config src-tauri/tauri.release.conf.json; then
-              exit 0
-            fi
-
-            if ((attempt == max_attempts)); then
-              echo "::error::macOS Tauri build failed after ${max_attempts} attempts"
-              exit 1
-            fi
-
-            retry_delay=$((attempt * 5))
-            echo "::warning::macOS Tauri build attempt ${attempt} failed; retrying in ${retry_delay}s"
-            sleep "${retry_delay}"
-          done
-      - name: Normalize updater artifact names
-        if: needs.release-context.outputs.mode == 'signed'
-        working-directory: frontend
-        shell: bash
+      - name: Check packaged Lite version
         run: >-
-          node scripts/normalize-updater-artifacts.mjs
-          "${{ matrix.name }}"
-          "${{ needs.release-context.outputs.version }}"
+          uv run --locked --group build python -c
+          "import pathlib, subprocess, sys;
+          exe = pathlib.Path('backend/dist') / ('audux-lite.exe' if sys.platform == 'win32' else 'audux-lite');
+          actual = subprocess.check_output([exe, '--version'], text=True, timeout=90).strip();
+          expected = 'Audux Lite ' + pathlib.Path('VERSION').read_text().strip();
+          sys.exit(0 if actual == expected else f'Expected {expected}, got {actual}')"
+      - name: Verify historical library upgrades and rollback on Linux
+        if: matrix.name == 'linux-x64'
+        run: uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist/audux-lite
       - name: Install Whisper companion dependencies
         run: uv sync --locked --extra asr --group build
       - name: Build Whisper companion
@@ -178,10 +122,9 @@ jobs:
         run: >-
           uv run --locked python backend/release_artifacts.py stage
           --platform "${{ matrix.name }}"
-          --mode "${{ needs.release-context.outputs.mode }}"
           --output release-stage
       - name: Upload validated platform artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: audux-${{ matrix.name }}
           path: release-stage/*
@@ -189,8 +132,8 @@ jobs:
           retention-days: 14
 
   assemble-release-candidate:
-    name: Assemble and attest signed release candidate
-    needs: [release-context, build-tauri]
+    name: Assemble and attest Lite release candidate
+    needs: [release-context, build-lite]
     if: needs.release-context.outputs.mode == 'signed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -202,9 +145,9 @@ jobs:
       attestations: write
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Download validated platform artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: audux-*
           path: release-artifacts
@@ -229,15 +172,6 @@ jobs:
         run: >-
           uv run --locked python backend/sign_whisper_manifest.py
           release-metadata/whisper-components.json
-      - name: Build application update manifest
-        run: >-
-          uv run --locked python backend/build_update_manifest.py
-          --input release-artifacts
-          --output release-metadata/latest.json
-          --version "${{ needs.release-context.outputs.version }}"
-          --repository "${GITHUB_REPOSITORY}"
-          --tag "v${{ needs.release-context.outputs.version }}"
-          --notes "Audux ${{ needs.release-context.outputs.version }} application update"
       - name: Assemble exact public asset set and checksums
         run: >-
           uv run --locked python backend/release_artifacts.py assemble
@@ -249,8 +183,8 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release-assets/*
-      - name: Upload signed release candidate
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.0
+      - name: Upload release candidate
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: audux-release-candidate-${{ needs.release-context.outputs.version }}
           path: release-assets/*
@@ -269,7 +203,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.0.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Validate release notes
         id: release-notes
         shell: bash
@@ -279,8 +213,8 @@ jobs:
           test -f "${english_notes_path}"
           test -f "${chinese_notes_path}"
           echo "path=${english_notes_path}" >> "${GITHUB_OUTPUT}"
-      - name: Download signed release candidate
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.0
+      - name: Download release candidate
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: audux-release-candidate-${{ needs.release-context.outputs.version }}
           path: release-assets

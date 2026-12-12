@@ -1,53 +1,15 @@
 import i18n from "./i18n";
-import { resolveTauriBackendBaseUrl } from "./tauri";
+import { BROWSER_LITE_MODE } from "./runtime";
 import { createAgentApi } from "./api/agentApi";
 import { createAiApi } from "./api/aiApi";
 import type { ApiContext } from "./api/context";
 import { createLibraryApi } from "./api/libraryApi";
 import { createSettingsApi } from "./api/settingsApi";
 
-export const DEFAULT_API_BASE = "http://127.0.0.1:8765";
-const BROWSER_LITE_MODE = import.meta.env.VITE_BROWSER_LITE === "true";
-const browserLiteApiBase =
-  BROWSER_LITE_MODE && typeof window !== "undefined"
-    ? window.location.origin
-    : DEFAULT_API_BASE;
-export let API_BASE = browserLiteApiBase;
-
-let apiBaseResolved = BROWSER_LITE_MODE;
-let apiBasePromise: Promise<string> | null = null;
-
-function isTauriRuntimeSync(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-async function resolveApiBase(): Promise<string> {
-  if (apiBaseResolved) return API_BASE;
-  if (apiBasePromise) return apiBasePromise;
-
-  apiBasePromise = (async () => {
-    try {
-      if (isTauriRuntimeSync()) {
-        const value = await resolveTauriBackendBaseUrl();
-        const normalized = String(value || "").trim().replace(/\/+$/, "");
-        if (normalized) API_BASE = normalized;
-      }
-    } catch (error) {
-      console.warn("Failed to resolve Tauri backend base URL; using default", error);
-    } finally {
-      apiBaseResolved = true;
-    }
-    return API_BASE;
-  })().finally(() => {
-    apiBasePromise = null;
-  });
-
-  return apiBasePromise;
-}
-
-export async function ensureApiBase(): Promise<string> {
-  return resolveApiBase();
-}
+// Packaged pages use the local Lite listener. Only the separate Vite dev server uses port 8765.
+export const API_BASE = BROWSER_LITE_MODE
+  ? window.location.origin
+  : "http://127.0.0.1:8765";
 
 export const AUDUX_CLIENT_HEADER = "X-Audux-Client";
 export const AUDUX_CLIENT_ID = "audux";
@@ -143,8 +105,7 @@ export async function ensureLocalApiToken(): Promise<string> {
   if (localApiTokenPromise) return localApiTokenPromise;
 
   localApiTokenPromise = (async () => {
-    const base = await resolveApiBase();
-    const response = await fetch(`${base}/auth/token`, {
+    const response = await fetch(`${API_BASE}/auth/token`, {
       headers: { [AUDUX_CLIENT_HEADER]: AUDUX_CLIENT_ID }
     });
     if (!response.ok) throw await parseErrorResponse(response);
@@ -196,8 +157,7 @@ async function request<T = unknown>(
     headers["Content-Type"] = "application/json";
   }
 
-  const base = await resolveApiBase();
-  const response = await fetch(`${base}${path}`, { ...options, headers });
+  const response = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (response.status === 401 && retryOnUnauthorized && !isTokenFreePath(path)) {
     localApiToken = null;
     await ensureLocalApiToken();

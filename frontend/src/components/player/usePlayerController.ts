@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../../preferences";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { AudioItem } from "../../types";
@@ -18,6 +19,7 @@ type UsePlayerControllerParams = {
 };
 
 type PlaybackTracker = {
+  starting?: Promise<unknown>;
   audioId: number;
   eventId: number | null;
   listenedSeconds: number;
@@ -61,8 +63,8 @@ export function usePlayerController({
   const endedAudioIdRef = useRef<number | null>(null);
   const playbackTrackerRef = useRef<PlaybackTracker | null>(null);
 
-  const [rate, setRate] = useState(() => readStoredPlaybackRate(window.localStorage));
-  const [volume, setVolume] = useState(() => readStoredVolume(window.localStorage));
+  const [rate, setRate] = useState(() => readStoredPlaybackRate(preferenceStorage));
+  const [volume, setVolume] = useState(() => readStoredVolume(preferenceStorage));
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -78,7 +80,7 @@ export function usePlayerController({
   function syncPlaybackEvent(tracker: PlaybackTracker) {
     if (tracker.eventId === null) return;
 
-    void api.updatePlaybackEvent(tracker.eventId, {
+    return api.updatePlaybackEvent(tracker.eventId, {
       listened_seconds: tracker.listenedSeconds,
       end_position_seconds: tracker.endPositionSeconds,
       completed: tracker.completed,
@@ -104,11 +106,12 @@ export function usePlayerController({
     tracker.finished = true;
     tracker.completed = completed;
     tracker.endReason = reason;
-    syncPlaybackEvent(tracker);
+    const saved = syncPlaybackEvent(tracker);
 
     if (playbackTrackerRef.current === tracker) {
       playbackTrackerRef.current = null;
     }
+    return saved ?? tracker.starting;
   }
 
   function startOrResumePlaybackEvent(audioId: number, position: number) {
@@ -134,14 +137,14 @@ export function usePlayerController({
     };
     playbackTrackerRef.current = tracker;
 
-    void api.startPlaybackEvent(audioId, tracker.endPositionSeconds)
+    tracker.starting = api.startPlaybackEvent(audioId, tracker.endPositionSeconds)
       .then((event) => {
         if (!event || !Number.isInteger(event.id)) {
           if (playbackTrackerRef.current === tracker) playbackTrackerRef.current = null;
           return;
         }
         tracker.eventId = event.id;
-        syncPlaybackEvent(tracker);
+        return syncPlaybackEvent(tracker);
       })
       .catch((error) => {
         console.error(error);
@@ -200,6 +203,17 @@ export function usePlayerController({
     void savePositionFor(audio.id, position).catch(console.error);
   }
 
+  async function prepareForQuit() {
+    const el = audioRef.current;
+    if (!el || !audio) return;
+    el.pause();
+    if (el.readyState >= 1 && endedAudioIdRef.current !== audio.id) {
+      await savePositionFor(audio.id, el.currentTime);
+    }
+    await pendingSaveRef.current?.promise;
+    await finishPlaybackEvent("closed");
+  }
+
   useEffect(() => {
     const el = audioRef.current;
     const currentAudio = audio;
@@ -253,6 +267,8 @@ export function usePlayerController({
 
       if (canceled) return;
 
+      // Loading a new source resets playbackRate to the element's default.
+      audioElement.defaultPlaybackRate = rate;
       audioElement.src = api.audioFileUrl(activeAudio.id);
       audioElement.playbackRate = rate;
       audioElement.volume = volume;
@@ -299,16 +315,19 @@ export function usePlayerController({
 
   useEffect(() => {
     const el = audioRef.current;
-    if (el) el.playbackRate = rate;
+    if (el) {
+      el.defaultPlaybackRate = rate;
+      el.playbackRate = rate;
+    }
 
-    writePlayerPreference(window.localStorage, "playbackRate", rate);
+    writePlayerPreference(preferenceStorage, "playbackRate", rate);
   }, [rate]);
 
   useEffect(() => {
     const el = audioRef.current;
     if (el) el.volume = volume;
 
-    writePlayerPreference(window.localStorage, "volume", volume);
+    writePlayerPreference(preferenceStorage, "volume", volume);
   }, [volume]);
 
   useEffect(() => {
@@ -389,6 +408,7 @@ export function usePlayerController({
     setRate,
     setVolume,
     setQueueOpen,
+    prepareForQuit,
     toggle,
     seek,
     handleEnded,

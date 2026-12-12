@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import uuid
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -447,7 +448,7 @@ def create_diagnostic_bundle(session: Session) -> dict[str, Any]:
     integrity = "unavailable"
     if database_path and database_path != ":memory:":
         try:
-            with sqlite3.connect(f"file:{Path(database_path).resolve().as_posix()}?mode=ro", uri=True) as connection:
+            with closing(db.open_readonly(Path(database_path))) as connection:
                 value = connection.execute("PRAGMA quick_check").fetchone()
                 integrity = str(value[0]) if value else "no result"
         except sqlite3.Error:
@@ -476,7 +477,7 @@ def create_diagnostic_bundle(session: Session) -> dict[str, Any]:
             "agent_transcript_characters_max": 24000,
             "organization_transcript_characters_per_target_max": 12000,
             "organization_pause_state": "awaiting_review",
-            "shutdown_owner": "tauri_sidecar_or_stdio_eof",
+            "shutdown_owner": "lite_service_or_stdio_eof",
         },
         "privacy": {"transcripts_included": False, "credentials_included": False, "tokens_included": False, "absolute_paths_included": False, "logs_included": False},
     }

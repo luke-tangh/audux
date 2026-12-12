@@ -21,8 +21,7 @@ curl http://127.0.0.1:8765/library-roots \
   -H "X-Audux-Token: <token>"
 ```
 
-`POST`、`PUT`、`PATCH` 和 `DELETE` 还要求 `X-Audux-Client: audux`。Tauri 后端端口可能
-不是 `8765`；不要用固定端口调试 Tauri 请求，应查看实际 backend base URL。
+`POST`、`PUT`、`PATCH` 和 `DELETE` 还要求 `X-Audux-Client: audux`。调试 Lite 时请使用终端显示的实际地址，示例中的 8765 是开发端口。
 
 如果启动日志报告 `Failed to initialize local API token`，后端会安全地停止，而不是使用
 一次性 Token 继续运行。检查 `~/.audux/` 是否可写、`local_api_token` 是否可读且能设置为
@@ -36,8 +35,7 @@ curl http://127.0.0.1:8765/library-roots \
 uv run --locked python backend/run.py
 ```
 
-检查 `http://127.0.0.1:8765/health`。若端口冲突，可设置 `AUDUX_API_PORT`；Tauri 后端会
-原子绑定可用端口。
+开发时检查 `http://127.0.0.1:8765/health`。Lite 自动选择可用端口。如果 `--port` 指定的端口被占用，请移除该参数后重试。
 
 如果数据库 schema 与当前构建不兼容且没有迁移路径，后端会有意拒绝启动且不修改数据库。
 请使用兼容版本或匹配快照恢复，不要删除原数据库。v1.0 的具体回滚步骤见
@@ -45,7 +43,7 @@ uv run --locked python backend/run.py
 
 ## 本地 Whisper 不可用
 
-桌面包应在“设置 → ASR”安装 Whisper companion。源码开发可执行：
+Lite 用户应在“设置 → ASR”安装 Whisper companion。源码开发可执行：
 
 ```bash
 uv sync --locked --extra asr

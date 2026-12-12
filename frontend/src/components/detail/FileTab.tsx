@@ -1,3 +1,4 @@
+import { usePathPicker } from "../../hooks/usePathPicker";
 import type { AudioItem } from "../../types";
 import { formatDuration } from "../../types";
 import { Button, PanelCard, TextField } from "../ui";
@@ -9,7 +10,6 @@ type FileTabProps = {
   audio: AudioItem;
   relocatePath: string;
   onRelocatePathChange: (value: string) => void;
-  onChooseRelocateFile: () => void;
   onRelocate: () => void;
   onUploadCover: (file?: File) => void;
   onDeleteCover: () => void;
@@ -20,13 +20,13 @@ export default function FileTab({
   audio,
   relocatePath,
   onRelocatePathChange,
-  onChooseRelocateFile,
   onRelocate,
   onUploadCover,
   onDeleteCover,
   onDeleteFromDatabase
 }: FileTabProps) {
   const { t } = useTranslation();
+  const picker = usePathPicker("audio", onRelocatePathChange);
   const { resolvedLanguage } = useLocale();
   return (
     <div className="inspector-section-stack">
@@ -77,15 +77,19 @@ export default function FileTab({
             hideLabel
             label={t("detail.file.newPath")}
             value={relocatePath}
-            placeholder={t("detail.file.newPath")}
+            placeholder={t("detail.file.pastePath")}
+            disabled={picker.pending}
             onValueChange={onRelocatePathChange}
           />
-          <Button variant="outlined" onClick={onChooseRelocateFile}>
-            {t("common.actions.select")}
-          </Button>
+          {picker.available && (
+            <Button variant="outlined" onClick={picker.choose} disabled={picker.pending}>
+              {t(picker.pending ? "library.picking" : "common.actions.select")}
+            </Button>
+          )}
         </div>
 
-        <Button className="section-button" variant="filled" onClick={onRelocate}>
+        {picker.error && <p role="alert">{picker.error}</p>}
+        <Button className="section-button" variant="filled" onClick={onRelocate} disabled={!relocatePath.trim() || picker.pending}>
           {t("detail.file.relocateFile")}
         </Button>
       </PanelCard>

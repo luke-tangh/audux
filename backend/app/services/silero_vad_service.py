@@ -9,7 +9,7 @@ from typing import Callable
 
 # NumPy's BLAS defaults can reserve every CPU even though VAD only performs
 # element-wise conversion around an ONNX model. Keep enough thread capacity for
-# asyncio cancellation, FFmpeg orchestration, and the rest of the sidecar.
+# asyncio cancellation, FFmpeg orchestration, and the rest of the service.
 for _thread_env in (
     "OPENBLAS_NUM_THREADS",
     "OMP_NUM_THREADS",
@@ -106,7 +106,7 @@ def get_session() -> ort.InferenceSession:
             session_options = ort.SessionOptions()
             # VAD handles one 32 ms frame at a time. A large ONNX thread pool
             # adds overhead and can starve asyncio's worker thread in constrained
-            # sidecar/test environments.
+            # packaged or test environments.
             session_options.intra_op_num_threads = 1
             session_options.inter_op_num_threads = 1
             session_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL

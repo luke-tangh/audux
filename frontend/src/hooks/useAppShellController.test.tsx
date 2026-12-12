@@ -4,21 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../i18n";
 
 const mocks = vi.hoisted(() => ({
-  confirm: vi.fn(),
-  confirmApplicationClose: vi.fn(),
-  listenForApplicationCloseRequest: vi.fn(),
-  setApplicationCloseGuard: vi.fn()
+  confirm: vi.fn()
 }));
 
 vi.mock("../components/dialog/UnifiedDialog", () => ({
   useDialog: () => ({ confirm: mocks.confirm })
 }));
-vi.mock("../tauri", () => ({
-  confirmApplicationClose: mocks.confirmApplicationClose,
-  listenForApplicationCloseRequest: mocks.listenForApplicationCloseRequest,
-  setApplicationCloseGuard: mocks.setApplicationCloseGuard
-}));
-
 import { useAppShellController } from "./useAppShellController";
 
 const baseParams = {
@@ -35,24 +26,13 @@ const baseParams = {
 };
 
 describe("useAppShellController", () => {
-  let closeHandler: (() => void | Promise<void>) | undefined;
-
   beforeEach(() => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({
       matches: false,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn()
     }));
-    closeHandler = undefined;
     mocks.confirm.mockReset();
-    mocks.confirmApplicationClose.mockReset().mockResolvedValue(true);
-    mocks.setApplicationCloseGuard.mockReset().mockResolvedValue(true);
-    mocks.listenForApplicationCloseRequest.mockReset().mockImplementation(
-      async (handler: () => void | Promise<void>) => {
-        closeHandler = handler;
-        return () => undefined;
-      }
-    );
   });
 
   it("does not open onboarding until navigation has loaded successfully", async () => {
@@ -66,32 +46,26 @@ describe("useAppShellController", () => {
     await waitFor(() => expect(result.current.onboardingOpen).toBe(true));
   });
 
-  it("keeps the native window open when dirty changes are not discarded", async () => {
+  it.each(["setInspectorDirty", "setSettingsDirty"] as const)(
+    "guards browser navigation until edits are saved (%s)", (markDirty) => {
+      const { result, unmount } = renderHook(() => useAppShellController(baseParams));
+      const canLeave = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+      expect(canLeave()).toBe(true);
+      act(() => result.current[markDirty](true));
+      expect(canLeave()).toBe(false);
+      act(() => result.current[markDirty](false));
+      expect(canLeave()).toBe(true);
+      act(() => result.current[markDirty](true));
+      unmount();
+      expect(canLeave()).toBe(true);
+    }
+  );
+
+  it("keeps the workspace open when the user declines to discard changes", async () => {
     mocks.confirm.mockResolvedValue(false);
     const { result } = renderHook(() => useAppShellController(baseParams));
     act(() => result.current.setInspectorDirty(true));
-    await waitFor(() => expect(closeHandler).toBeTypeOf("function"));
-    await waitFor(() => expect(mocks.setApplicationCloseGuard).toHaveBeenCalledWith(true));
-
-    await act(async () => closeHandler?.());
-
-    expect(mocks.confirm).toHaveBeenCalledTimes(1);
-    expect(mocks.confirmApplicationClose).not.toHaveBeenCalled();
-  });
-
-  it("prepares dirty settings before confirming the native close", async () => {
-    const prepareSettings = vi.fn().mockResolvedValue(true);
-    const { result } = renderHook(() => useAppShellController(baseParams));
-    act(() => {
-      result.current.handleSettingsBeforeLeaveChange(prepareSettings);
-      result.current.setSettingsDirty(true);
-    });
-    await waitFor(() => expect(closeHandler).toBeTypeOf("function"));
-    await waitFor(() => expect(mocks.setApplicationCloseGuard).toHaveBeenCalledWith(true));
-
-    await act(async () => closeHandler?.());
-
-    expect(prepareSettings).toHaveBeenCalledTimes(1);
-    expect(mocks.confirmApplicationClose).toHaveBeenCalledTimes(1);
+    await expect(result.current.prepareWorkspaceNavigation()).resolves.toBe(false);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
   });
 });

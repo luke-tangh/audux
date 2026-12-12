@@ -8,9 +8,15 @@ temporary directories and must never target a real `~/.audux/`.
 
 ## Data directory
 
+Lite defaults to `~/.audux/`. You can set `AUDUX_DATA_DIR` to the full path of a dedicated
+directory before launch. Existing files stay in place. Use the same setting for Lite, `--stop`
+and `--mcp`. Avoid pointing it at your home directory or media folder because Lite restricts
+access to its data directory.
+
 ```text
 ~/.audux/
 ├── database.sqlite
+├── browser-lite.lock
 ├── covers/
 ├── logs/
 ├── exports/
@@ -21,6 +27,12 @@ temporary directories and must never target a real `~/.audux/`.
 ```
 
 - `database.sqlite` stores library records, settings, transcripts, tasks, and audit state.
+- Lite stores theme, language, sidebar state, list density, activity button position, volume,
+  playback speed, and the queue in the SQLite `settings` table. These follow your library across
+  ports and browsers. The queue holds up to 500 audio IDs and resumes paused. Preferences saved
+  in older versions' browser storage do not migrate automatically.
+- `browser-lite.lock` identifies the running Lite server. The OS releases the lock when the
+  process exits. Leave the file in place, especially while the server is running.
 - `covers/`, `logs/`, `exports/`, and `backups/` contain generated covers, logs, exports, and
   snapshots.
 - `components/` contains optional Whisper companions by version and platform.
@@ -34,6 +46,11 @@ replacement. Audux rehashes an installed companion before launch to detect local
 
 Original audio remains in the selected media roots. Audux neither copies it into `~/.audux/` nor
 modifies it.
+
+Lite opens file dialogs on the computer running Audux. Only the selected path is returned to
+the local page. Choosing a file does not upload it. Selecting **Check for updates** requests
+public release metadata from `api.github.com`. This request excludes library contents, local
+paths and API tokens. Lite compares versions and matches platform archives locally.
 
 ## Stable schema policy
 
@@ -55,17 +72,17 @@ snapshots. Restore preflight checks:
 - available disk space;
 - active tasks or pending-approval organization runs that would be interrupted.
 
-Submitting a restore first snapshots the current database. Tauri restarts and switches the database;
-browser-lite records the request and asks for a manual restart. If the target fails to initialize,
-Audux automatically switches back to the safety snapshot.
+Submitting a restore first snapshots the current database. Lite records the request and asks
+for a manual restart. If the live schema is incompatible at restart, Lite stops and preserves
+both the database and the pending request. If the target fails to initialize after the switch,
+Audux automatically restores the safety snapshot.
 
 Snapshots do not contain original audio, model caches, or exports. A disaster-recovery backup must
 also cover all of `~/.audux/` and the original media directories.
 
-Before desktop update installation, Audux downloads and validates the updater artifact signature,
-checks that scanning, ASR, AI, agent, health, and organization runs are idle, then creates a
-`PRAGMA quick_check` and SHA-256-verified pre-update snapshot. Any failure aborts installation. An
-unsupported schema remains a hard stop; update installation never bypasses schema validation.
+In Lite, **Create pre-update snapshot** checks for active work, pending restores and available
+disk space before creating and verifying a database snapshot in `backups/`. You still need to
+[verify the ZIP and update manually](getting-started.md#update-lite-manually).
 
 ## Portable archives and diagnostics
 
@@ -81,11 +98,11 @@ tokens, or user absolute paths.
 
 ## Local API
 
-The standalone backend defaults to `127.0.0.1:8765`; Tauri and browser-lite use a dynamic loopback
+The standalone backend defaults to `127.0.0.1:8765`. Lite uses a dynamic loopback
 port. Security controls are:
 
-1. CORS allows only Tauri origins by default. Browser-lite uses the API's exact same origin;
-   browser development origins must be explicitly listed in `AUDUX_ALLOWED_ORIGINS`.
+1. Cross-origin requests are disabled by default. Lite uses the same origin as its API.
+   Browser development origins must be explicitly listed in `AUDUX_ALLOWED_ORIGINS`.
 2. `POST`, `PUT`, `PATCH`, and `DELETE` require `X-Audux-Client: audux`.
 3. Except for `/health`, `/auth/token`, and API documentation, requests require `X-Audux-Token`.
 4. Browser media, image, and download elements that cannot attach headers use

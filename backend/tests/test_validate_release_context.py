@@ -77,13 +77,31 @@ def test_rejects_release_commit_outside_main(tmp_path: Path) -> None:
         _validate_push(repository, is_ancestor=lambda _commit, _main_ref: False)
 
 
+@pytest.mark.parametrize("event_name", ["push", "workflow_dispatch"])
 @pytest.mark.parametrize("locale", ["en", "zh-CN"])
-def test_requires_both_localized_release_notes(tmp_path: Path, locale: str) -> None:
+@pytest.mark.parametrize("problem", ["missing", "empty"])
+def test_signed_builds_require_both_localized_release_notes(
+    tmp_path: Path, event_name: str, locale: str, problem: str
+) -> None:
     repository = _repository(tmp_path)
-    (repository / "docs" / locale / "releases" / "v1.2.3.md").unlink()
+    notes = repository / "docs" / locale / "releases" / "v1.2.3.md"
+    if problem == "missing":
+        notes.unlink()
+    else:
+        notes.write_text("  \n", encoding="utf-8")
 
-    with pytest.raises(ReleaseContextError, match=f"missing {locale} release notes"):
-        _validate_push(repository)
+    with pytest.raises(ReleaseContextError, match=f"{problem} {locale} release notes"):
+        if event_name == "push":
+            _validate_push(repository)
+        else:
+            validate_release_context(
+                repository_root=repository,
+                event_name=event_name,
+                ref="refs/heads/main",
+                ref_name="main",
+                sha="main-commit",
+                signed_preflight=True,
+            )
 
 
 def test_signed_preflight_requires_main(tmp_path: Path) -> None:
@@ -110,19 +128,33 @@ def test_signed_preflight_requires_main(tmp_path: Path) -> None:
         )
 
 
-def test_unsigned_preflight_can_run_from_topic_branch(tmp_path: Path) -> None:
-    repository = _repository(tmp_path)
+@pytest.mark.parametrize("branch", ["main", "topic", "fix/lite"])
+def test_unsigned_preflight_does_not_require_notes(tmp_path: Path, branch: str) -> None:
+    (tmp_path / "VERSION").write_text("1.2.3\n", encoding="utf-8")
 
     context = validate_release_context(
-        repository_root=repository,
+        repository_root=tmp_path,
         event_name="workflow_dispatch",
-        ref="refs/heads/topic",
-        ref_name="topic",
+        ref=f"refs/heads/{branch}",
+        ref_name=branch,
         sha="topic-commit",
         signed_preflight=False,
     )
 
     assert context.mode == "unsigned"
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_manual_build_rejects_tags(tmp_path: Path, signed: bool) -> None:
+    with pytest.raises(ReleaseContextError, match="must run from a branch"):
+        validate_release_context(
+            repository_root=_repository(tmp_path),
+            event_name="workflow_dispatch",
+            ref="refs/tags/v1.2.3",
+            ref_name="v1.2.3",
+            sha="tag-commit",
+            signed_preflight=signed,
+        )
 
 
 def test_cli_appends_github_outputs(tmp_path: Path) -> None:

@@ -1,3 +1,4 @@
+import type { PreferenceChanges } from "../preferences";
 import type {
   ArchiveImportDryRun,
   ApplicationUpdatePreparation,
@@ -18,10 +19,30 @@ interface SettingRecord {
   updated_at: string;
 }
 
+export type LiteUpdate = {
+  current_version: string;
+  latest_version: string;
+  available: boolean;
+  archive_name: string | null;
+};
+
 export function createSettingsApi(context: ApiContext) {
   const { request, appendAccessToken, getApiBase } = context;
 
   return {
+    litePickerStatus: (signal: AbortSignal) =>
+      request<{ available: boolean }>("/lite/picker", { signal }),
+    pickLitePath: (kind: "folder" | "audio", signal: AbortSignal) =>
+      request<{ path: string | null }>(`/lite/picker/${kind}`, { method: "POST", signal }),
+    checkLiteUpdate: () => request<LiteUpdate>("/lite/updates/check", { method: "POST" }),
+    litePreferences: () => request<Record<string, string>>("/lite/preferences"),
+    saveLitePreferences: (changes: PreferenceChanges) => request("/lite/preferences", {
+      method: "PATCH",
+      body: JSON.stringify(changes),
+      keepalive: true
+    }),
+    checkLiteShutdown: () => request("/lite/shutdown?check_only=true", { method: "POST" }),
+    shutdownLite: () => request("/lite/shutdown", { method: "POST" }),
     setSetting: (key: string, value: string) => request("/settings", {
       method: "PUT",
       body: JSON.stringify({ key, value })

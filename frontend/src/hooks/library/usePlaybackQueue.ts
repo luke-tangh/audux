@@ -1,3 +1,4 @@
+import { preferenceStorage } from "../../preferences";
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { api } from "../../api";
@@ -52,7 +53,7 @@ export function usePlaybackQueue({
 
   useEffect(() => {
     const stored = readPlaybackSession(
-      window.localStorage,
+      preferenceStorage,
       PLAYBACK_SESSION_STORAGE_KEY
     );
     let canceled = false;
@@ -166,7 +167,7 @@ export function usePlaybackQueue({
     }
 
     writePlaybackSession(
-      window.localStorage,
+      preferenceStorage,
       PLAYBACK_SESSION_STORAGE_KEY,
       playbackQueue,
       playing?.id ?? null

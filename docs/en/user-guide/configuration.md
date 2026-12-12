@@ -19,7 +19,7 @@ asr.compute_type = int8
 asr.beam_size = 5
 ```
 
-The main desktop package does not embed faster-whisper, CTranslate2, or PyAV. Install the Whisper
+Lite does not embed faster-whisper, CTranslate2, or PyAV. Install the Whisper
 companion for the current platform from Settings > ASR. Before installation, Audux verifies the
 manifest signature with its embedded Ed25519 public key, then checks the ZIP and executable version,
 platform, size, and SHA-256.
@@ -106,7 +106,7 @@ aligner for timestamps; MiMo-V2.5-ASR can use `preferred` or `off` for text-only
 ### Long-audio chunking and formatting
 
 External-ASR chunking is off by default. When enabled, both `ffmpeg` and `ffprobe` must be available
-to the backend process through `PATH`. The backend sidecar already contains the Silero VAD model
+to the backend process through `PATH`. The Lite executable already contains the Silero VAD model
 and ONNX Runtime CPU provider; Torch, CUDA, and a separate VAD-model download are not required.
 
 - FFmpeg streams 16 kHz mono PCM; VAD does not load the entire audio file into memory.
@@ -153,24 +153,21 @@ endpoint requires explicit consent and receives relevant audio metadata and tran
 
 ## Read-only MCP server
 
-The v1.0 backend can run as a stdio MCP server. It reuses the internal Tool Registry and exposes
-only restricted list, search, get, and statistics tools:
+Set your MCP client's command to the full path of the extracted `audux-lite` executable
+(`audux-lite.exe` on Windows) and its arguments to `["--mcp"]`. This mode uses stdio only.
+It opens no browser or HTTP port. The server reuses the internal Tool Registry and exposes
+only restricted list, search, get, and statistics tools.
+
+You can also run from the repository root without building the frontend.
 
 ```bash
-cd backend
-uv run --locked python run.py --mcp
-```
-
-The packaged sidecar uses the same entry point:
-
-```bash
-audux-backend-<target-triple> --mcp
+uv run --locked python backend/run_browser_lite.py --mcp
 ```
 
 Optionally restrict the process to specific audio IDs:
 
 ```bash
-AUDUX_MCP_AUDIO_IDS=1,2 audux-backend-<target-triple> --mcp
+AUDUX_MCP_AUDIO_IDS=1,2 ./audux-lite --mcp
 ```
 
 stdout is reserved for JSON-RPC. MCP never exposes write tools, API keys, the local API token,

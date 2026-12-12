@@ -274,7 +274,7 @@ model, compatibility path, resource budget, and acceptance dataset.
 - Improve startup, scanning, search, playback, and task resource limits for large libraries while
   keeping diagnostics local and redacted by default.
 - Add Windows Authenticode and Apple Developer ID signing/notarization once project identity and
-  secure key management are available; platform signing does not replace Tauri updater signatures.
+  secure key management are available. Keep Whisper manifest verification independent.
 - Patch releases retain database schema v6, archive format v1, and the published Provider/MCP
   contracts.
 

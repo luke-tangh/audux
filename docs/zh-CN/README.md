@@ -2,7 +2,7 @@
 
 [返回仓库首页](../../README.md) · [English](../en/README.md) · 简体中文
 
-Audux 是一款本地优先的私人音频知识库桌面应用。它把本地音频扫描、播放与整理、
+Audux 是一款本地优先的私人音频知识库应用。它把本地音频扫描、播放与整理、
 Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，并且不会修改原始音频文件。
 
 本文档对应 `1.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
@@ -42,7 +42,7 @@ Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，
 - **整理工作台**：用可恢复的八阶段 Run 完成转写、验证、有据提案、人工审批、事务回写
   和再验证。
 - **本地优先集成**：OpenAI-compatible LLM、只读 MCP stdio Server、当前格式归档、
-  脱敏诊断包和 Tauri / browser-lite 两种桌面形态。
+  脱敏诊断包和在本机浏览器中运行的 Lite 单文件程序。
 
 详细能力与版本边界见[路线图](project/roadmap.md)、
 [v1 兼容性契约](reference/compatibility.md)和[v1.0.0 发布说明](releases/v1.0.0.md)。
@@ -59,7 +59,17 @@ cd frontend
 npm ci
 ```
 
-分别启动后端和前端：
+在单个终端运行 [Lite](contributing/building.md#browser-lite) 时，请回到仓库根目录执行以下命令。
+修改前端后需要重新构建。
+
+```bash
+npm --prefix frontend run build
+uv run --locked python backend/run_browser_lite.py
+```
+
+加上 `--no-browser` 可自行打开终端显示的地址。单独使用 `--mcp` 则会启动[只读 MCP 服务](user-guide/configuration.md)。
+
+需要前端热更新时，在两个终端中分别启动后端和前端。
 
 ```bash
 # 终端 1：仓库根目录
@@ -71,15 +81,7 @@ cd frontend
 npm run dev
 ```
 
-打开 `http://127.0.0.1:5173`。后端开发服务器默认使用 `127.0.0.1:8765`；Tauri 和
-browser-lite 会动态选择后端端口，前端业务代码不应依赖固定端口。
-
-启动 Tauri 开发模式：
-
-```bash
-cd frontend
-npm run tauri:dev
-```
+打开 `http://127.0.0.1:5173`。独立开发后端默认使用 `127.0.0.1:8765`。Lite 自动选择空闲回环端口，页面与 API 同源。
 
 完整依赖与验证说明见[开发环境与测试](contributing/development.md)。
 
@@ -90,11 +92,10 @@ npm run tauri:dev
 ├── backend/                 # FastAPI、SQLite、扫描、任务、ASR 与 Agent
 │   ├── app/
 │   ├── tests/
-│   ├── run.py
-│   └── build_backend.py
-├── frontend/                # React 19、TypeScript、Vite 与 Tauri host
+│   ├── run_browser_lite.py
+│   └── build_browser_lite.py
+├── frontend/                # React 19、TypeScript 与 Vite
 │   ├── src/
-│   ├── src-tauri/
 │   └── tests/visual/
 ├── docs/
 │   └── zh-CN/              # 中文用户、参考、开发、规划与发布文档

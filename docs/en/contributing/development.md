@@ -3,9 +3,8 @@
 [Development and contribution](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/contributing/development.md)
 
-Audux has three layers: a React frontend, FastAPI backend, and Tauri host. Implement behavior in the
-owning layer. Cross-layer work updates API schemas, shared TypeScript types, implementation, and
-tests together.
+Audux Lite serves the React UI and FastAPI from a single local process. Keep API schemas,
+shared TypeScript types, implementation and tests in sync across both layers.
 
 ## Repository layers
 
@@ -17,9 +16,8 @@ tests together.
 | `backend/app/services/` | Reusable business logic and security boundaries |
 | `backend/app/tasks.py` | Background-task lifecycle, cancellation, and recovery |
 | `backend/tests/` | pytest unit and API integration tests |
-| `frontend/src-tauri/` | Native commands, backend process lifecycle, and packaging |
-
-See the repository [`AGENTS.md`](../../../AGENTS.md) for detailed ownership and coding constraints.
+| `backend/run_browser_lite.py` | Loopback listener, browser launch, shutdown and MCP |
+| `backend/build_browser_lite.py` | Lite executable and ZIP packaging |
 
 ## Install dependencies
 
@@ -48,16 +46,13 @@ AUDUX_ALLOWED_ORIGINS=http://127.0.0.1:5173 \
 # Frontend; defaults to 127.0.0.1:5173
 cd frontend
 npm run dev
-
-# Tauri; requires native dependencies
-cd frontend
-npm run tauri:dev
 ```
 
-`AUDUX_API_PORT` changes the standalone backend port. `AUDUX_ALLOWED_ORIGINS` is an exact,
-comma-separated browser-development allowlist; do not replace it with every localhost port.
-Frontend code must continue to obtain the actual URL through `src/api.ts` and Tauri's dynamic
-backend URL, never a hardcoded `8765`.
+Use separate terminals for Vite and FastAPI. The development client expects port 8765.
+For API-only tests, set `AUDUX_API_PORT=0` to select a free port and print the address.
+Only allow the exact Vite origin in `AUDUX_ALLOWED_ORIGINS`. For the packaged workflow,
+run `npm run build` and `npm run preview` from `frontend/`. Lite uses the page origin in
+`src/api.ts` and needs no CORS override.
 
 ## Backend validation
 
@@ -113,24 +108,6 @@ npm run test:visual
 Visual tests mock the local API by default. Failure artifacts must not contain real tokens, API
 keys, user media, or databases.
 
-## Rust and Tauri validation
-
-Run from `frontend/src-tauri/`:
-
-```bash
-cargo test --locked
-cargo check --locked
-
-# Requires cargo-deny; CI runs the same pinned gate
-cd ../..
-cargo deny --manifest-path frontend/src-tauri/Cargo.toml --locked check advisories
-```
-
-These commands are not a full Tauri package build. If WebKitGTK or another native dependency is
-missing, report the skipped package build precisely and continue meaningful frontend and Rust
-checks. Every `deny.toml` exception needs a [risk record](../reference/security-advisories.md),
-review deadline, and tracking issue; never add an open-ended ignore to pass a gate.
-
 ## Validation by change type
 
 | Change | Minimum validation |
@@ -140,9 +117,7 @@ review deadline, and tracking issue; never add an open-ended ignore to pass a ga
 | Frontend styles | Typecheck and build; Playwright for significant layout |
 | API contract | Backend tests plus frontend Vitest, typecheck, and build |
 | Database, tasks, security, paths, or tokens | Focused regression plus complete backend coverage |
-| Rust/Tauri | Focused Rust tests and `cargo check --locked` |
-| Release/sidecar | Build the sidecar and Tauri bundle on the target OS |
+| Packaging and releases | [Build Lite and Whisper](building.md) on each target system and validate both ZIPs |
 
-Before committing, run `git diff --check`. Do not commit `frontend/dist/`,
-`frontend/node_modules/`, `frontend/src-tauri/binaries/`, `frontend/src-tauri/target/`, or
-PyInstaller `build/` and `dist/` output.
+Run `git diff --check`. Keep `frontend/node_modules/`, `frontend/dist-lite/` and PyInstaller
+`build/` and `dist/` outputs out of commits.

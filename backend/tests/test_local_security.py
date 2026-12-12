@@ -12,8 +12,7 @@ def disable_allow_all_cors(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         security,
         "ALLOWED_CROSS_ORIGINS",
-        security.TAURI_ORIGINS
-        | {"http://127.0.0.1:5173", "http://localhost:5173"},
+        {"http://127.0.0.1:5173", "http://localhost:5173"},
     )
 
 
@@ -23,9 +22,6 @@ class TestLocalSecurity:
         [
             "http://localhost:5173",
             "http://127.0.0.1:5173",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
-            "tauri://localhost",
         ],
     )
     def test_allowed_request_origins(self, origin: str):
@@ -35,6 +31,9 @@ class TestLocalSecurity:
         "origin",
         [
             "https://example.com",
+            "https://tauri.localhost",
+            "http://tauri.localhost",
+            "tauri://localhost",
             "https://localhost",
             "http://localhost:4173",
             "http://127.0.0.1:4173",
@@ -69,6 +68,10 @@ class TestLocalSecurity:
         assert not security._is_allowed_request_origin(
             "http://127.0.0.1:49153", request
         )
+
+    def test_no_origins_are_trusted_by_default(self, monkeypatch):
+        monkeypatch.delenv(security.ALLOWED_ORIGINS_ENV, raising=False)
+        assert security._configured_allowed_origins() == frozenset()
 
     def test_development_origins_require_explicit_configuration(
         self,

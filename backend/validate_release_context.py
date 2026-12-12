@@ -56,9 +56,9 @@ def validate_release_context(
     is_ancestor: Callable[[str, str], bool] = _git_is_ancestor,
 ) -> ReleaseContext:
     version = _read_version(repository_root / "VERSION")
+    expected_tag = f"v{version}"
 
     if event_name == "push":
-        expected_tag = f"v{version}"
         if ref != f"refs/tags/{expected_tag}" or ref_name != expected_tag:
             raise ReleaseContextError(
                 f"release tag must be exactly {expected_tag} and match VERSION"
@@ -67,29 +67,25 @@ def validate_release_context(
             raise ReleaseContextError(
                 f"release commit {sha or '<empty>'} is not an ancestor of {main_ref}"
             )
-        for locale in ("en", "zh-CN"):
-            notes_path = (
-                repository_root
-                / "docs"
-                / locale
-                / "releases"
-                / f"{expected_tag}.md"
-            )
-            if not notes_path.is_file():
-                relative_notes_path = notes_path.relative_to(repository_root)
-                raise ReleaseContextError(
-                    f"missing {locale} release notes: {relative_notes_path}"
-                )
-        return ReleaseContext(mode="signed", version=version)
-
-    if event_name != "workflow_dispatch":
+    elif event_name == "workflow_dispatch":
+        if not ref_name or ref != f"refs/heads/{ref_name}":
+            raise ReleaseContextError("manual builds must run from a branch")
+        if not signed_preflight:
+            return ReleaseContext(mode="unsigned", version=version)
+        if ref != "refs/heads/main":
+            raise ReleaseContextError("signed preflight must run from refs/heads/main")
+    else:
         raise ReleaseContextError(f"unsupported release event: {event_name}")
-    if signed_preflight and ref != "refs/heads/main":
-        raise ReleaseContextError("signed preflight must run from refs/heads/main")
-    return ReleaseContext(
-        mode="signed" if signed_preflight else "unsigned",
-        version=version,
-    )
+
+    # Rehearse the same release notes check before signing as on a real tag.
+    for locale in ("en", "zh-CN"):
+        relative_path = Path("docs") / locale / "releases" / f"{expected_tag}.md"
+        notes_path = repository_root / relative_path
+        if not notes_path.is_file():
+            raise ReleaseContextError(f"missing {locale} release notes: {relative_path}")
+        if not notes_path.read_text(encoding="utf-8").strip():
+            raise ReleaseContextError(f"empty {locale} release notes: {relative_path}")
+    return ReleaseContext(mode="signed", version=version)
 
 
 def _parse_bool(value: str) -> bool:
@@ -126,7 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             signed_preflight=args.signed_preflight,
             main_ref=args.main_ref,
         )
-    except (OSError, ReleaseContextError) as exc:
+    except (OSError, UnicodeDecodeError, ReleaseContextError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 

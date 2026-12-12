@@ -3,33 +3,55 @@
 [Development and contribution](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/contributing/building.md)
 
-Native Audux sidecars must be built on their target operating system. Never copy a PyInstaller
-artifact between platforms or ship a debug placeholder in a release.
+## browser-lite
 
-## Backend sidecar
-
-The default main sidecar is the lite build. It excludes faster-whisper but includes Silero VAD,
-ONNX Runtime CPU, and the pinned VAD model:
+Build on the target operating system. Lite bundles the React UI, Python service, Silero VAD
+model and ONNX Runtime CPU. Local Whisper transcription uses a separate optional download.
+Run these commands from the repository root.
 
 ```bash
-uv run --locked --group build python backend/build_backend.py
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run --locked python backend/run_browser_lite.py --no-browser
 ```
 
-The output name is:
+Open the URL printed in the terminal. Rebuild after frontend changes. Lite reads only
+`frontend/dist-lite/`. `npm run build:browser-lite` is an alias for `npm run build`. Press `Ctrl+C` to stop the server,
+then build a single executable from the repository root.
+
+```bash
+uv run --locked --group build python backend/build_browser_lite.py
+```
+
+Outputs under `backend/dist/browser-lite/` are:
 
 ```text
-frontend/src-tauri/binaries/audux-backend-<target-triple>[.exe]
+audux-lite-<target-triple>[.exe]
+audux-lite-<target-triple>.zip
 ```
 
-The current-platform wrapper is also available from `frontend/`:
+Both the source launcher and the archived `audux-lite` executable choose a free port on
+`127.0.0.1` and open the default browser.
 
-```bash
-cd frontend
-npm run build:backend
-```
+- `--port 9123` overrides `AUDUX_BROWSER_PORT`. Valid ports range from 1 to 65535.
+- `--no-browser` or `AUDUX_BROWSER_OPEN=0` skips opening a browser tab.
+- `--version` prints the version and exits.
+- Use `--stop` alone to request shutdown for this data directory. Active work blocks shutdown.
+- Use `--mcp` alone to run the [read-only MCP server](../user-guide/configuration.md)
+  without a frontend or HTTP listener.
 
-Set `AUDUX_BUILD_WITH_ASR=0` explicitly for a lightweight build. Tauri `externalBin` must continue
-to match `audux-backend-<target-triple>[.exe]`.
+An OS file lock protects one Lite server per `AUDUX_DATA_DIR`. Another launch verifies and
+reuses the current instance even if a different port was requested. MCP runs independently of
+the lock. Different data directories can run separate servers.
+
+The local Lite service opens system dialogs using Windows PowerShell and Windows Forms on
+Windows, or `osascript` on macOS. In a Linux desktop session it tries `zenity`, then `kdialog`,
+then Tk's `wish` if an X11 display is available. Full paths can always be entered manually.
+Each instance allows one dialog at a time. Closing the page or waiting three minutes cancels it.
+
+Lite queries GitHub Releases when the user selects **Check for updates**. Follow the
+[manual update steps](../user-guide/getting-started.md#update-lite-manually).
+Whisper uses the same optional companion installer.
 
 ## Whisper companion
 
@@ -62,140 +84,32 @@ Store the complete PEM contents as `release` Environment secrets:
 - `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`
 
 A public tag build fails without the public key; publishing fails without the private key or a
-valid signature. Never commit the private key. The public key is embedded in backend sidecars and
-browser-lite. Rotation requires a compatibility release that trusts both old and new keys before
+valid signature. Never commit the private key. The public key is embedded in Lite. Rotation requires a compatibility release that trusts both old and new keys before
 the old trust root is removed.
 
-## browser-lite
+## Release workflow
 
-browser-lite packages the production frontend and lite backend into one executable:
+The `Internal Builds and v1 Release` workflow runs quality gates and builds Linux x64,
+Windows x64 and macOS Apple Silicon packages on their respective runners. Each ZIP contains
+one executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Lite includes Python and npm notices.
+The optional companion includes Python notices.
 
-```bash
-cd frontend
-npm run build:browser-lite
+1. Select a branch for manual runs. With `signed_preflight=false`, `main` and topic branches
+   use the keyless `internal-build` environment. Each platform stages its Lite ZIP, Whisper
+   ZIP and internal Whisper descriptor.
+2. A manual run from `main` with `signed_preflight=true` uses the `release` environment.
+   Both signed preflight and publication require nonempty English and Simplified Chinese
+   release notes for the current version before building.
+   It signs and verifies the Whisper manifest, assembles and attests the nine files listed
+   in the [release checklist](release-checklist.md), and retains a candidate without publishing.
+3. A stable `v1.<minor>.<patch>` tag must match `VERSION`, point to a commit on the history of
+   `main` and have release notes in both languages. The workflow downloads the draft assets
+   again and verifies their exact names and SHA-256 checksums before publication.
 
-cd ..
-uv run --locked --group build python backend/build_browser_lite.py
-```
+The release workflow and the `release` environment match tags with `v1.*.*`. The tag ruleset
+restricts creation, updates and deletion of `refs/tags/v1.*.*`. Only those tags and the
+`main` branch can use the signing environment.
 
-Outputs under `backend/dist/browser-lite/` are:
-
-```text
-audux-lite-<target-triple>[.exe]
-audux-lite-<target-triple>.zip
-```
-
-At startup it selects a free `127.0.0.1` port and opens the default browser. Set
-`AUDUX_BROWSER_PORT` to request a port or `AUDUX_BROWSER_OPEN=0` to suppress browser launch.
-`Ctrl+C` stops the backend.
-
-browser-lite remains a local backend, not a public static web deployment. Native Tauri file pickers
-are unavailable, so library paths are entered manually. Whisper uses the same companion installer.
-
-## Tauri
-
-Ubuntu/Debian requires:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-  libwebkit2gtk-4.1-dev \
-  libappindicator3-dev \
-  librsvg2-dev \
-  fonts-noto-cjk \
-  patchelf \
-  rpm
-
-rustup toolchain install stable
-```
-
-Build from `frontend/`:
-
-```bash
-npm ci
-npm run tauri:build
-```
-
-`tauri:build` creates the backend sidecar for the current target, then the frontend and installer.
-Python lookup uses `AUDUX_PYTHON`, active `VIRTUAL_ENV`, repository `.venv`, then the platform
-Python command; on Windows the wrapper also tries `py -3`.
-
-## v1.x build and release gates
-
-The `Internal Builds and v1 Release` workflow builds Tauri, browser-lite, backend sidecars, and
-Whisper companions on Linux x64, Windows x64, and macOS 14+ Apple Silicon. Intel macOS is outside
-the v1.0 target set.
-
-A normal manual run uses the keyless `internal-build` Environment, retains validated artifacts for
-all targets, and creates no GitHub Release. `signed_preflight=true` runs from `main` through the
-`release` Environment using the same signing, aggregation, checksum, and provenance path as a tag,
-but still does not publish.
-
-Before packaging, tag builds require backend branch coverage, frontend unit coverage/typecheck/
-production build/Playwright, and Rust tests plus `cargo check` on Linux, Windows, and macOS. Any
-failure prevents all three build and publish jobs.
-
-Only strict stable `v1.<minor>.<patch>` tags can publish; leading zeroes and prerelease suffixes are
-rejected. The tag must match `VERSION`, belong to remote `main`, and agree with Python, npm, Cargo,
-Tauri, and backend versions. Matching `docs/en/releases/<tag>.md` and
-`docs/zh-CN/releases/<tag>.md` release notes are required. v0.x and v2+ tags never publish. Signing
-jobs use a `release` Environment restricted to `main` and `v1.*.*`; draft assets are downloaded and
-verified against `SHA256SUMS` before the release becomes latest.
-
-CI and release reuse `.github/workflows/quality-gates.yml`, so backend coverage/retrieval eval,
-frontend coverage/typecheck/build/Playwright, and three-platform Rust gates have one definition.
-Node and Rust are pinned by `.node-version` and `rust-toolchain.toml`; runners, uv, and Actions are
-also pinned and every job has a timeout.
-
-Before building, confirm:
-
-1. `uv.lock` matches `pyproject.toml`.
-2. The platform lite sidecar and Whisper companion build, validate, and start.
-3. No installer contains a debug placeholder.
-4. Provider configuration points only to trusted services and no credentials enter artifacts.
-5. Installer resources and browser-lite/Whisper ZIPs contain `THIRD_PARTY_NOTICES.txt`.
-6. The platform steps in the [release checklist](release-checklist.md) are complete.
-
-`cargo check`, a frontend build, or a sidecar build alone never substitutes for a complete Tauri
-bundle on the target OS.
-
-## Installers, updater validation, and platform signing
-
-Stable v1.x tags publish the currently supported target set:
-
-- Linux x64 AppImage, DEB, and RPM;
-- Windows x64 NSIS installer;
-- macOS 14+ Apple Silicon DMG;
-- browser-lite and optional Whisper companion for all three targets.
-
-Settings > Updates reads `latest.json` from GitHub Releases. Official builds use Tauri v2 updater
-signatures; a bad artifact signature stops before pre-update backup or installation. Generate and
-secure an updater key pair before the first release:
-
-```bash
-cd frontend
-npx tauri signer generate -w /secure/location/audux-updater.key
-```
-
-Store these as `release` Environment secrets:
-
-- `TAURI_SIGNING_PRIVATE_KEY`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-- `TAURI_UPDATER_PUBLIC_KEY`
-
-Never commit the private key or place it in `.env`. Losing it prevents installed versions from
-validating future updates, so keep an encrypted offline backup. Normal `workflow_dispatch` and
-local `npm run tauri:build` do not need updater keys. Signed preflight or a matching public tag:
-
-1. generates temporary release configuration with the public key and HTTPS update URL;
-2. creates platform updater artifacts and `.sig` files;
-3. aggregates Linux x64, Windows x64, and macOS arm64 into `latest.json`;
-4. validates artifact allowlists, ZIP contents, descriptor hashes, and the complete target set;
-5. generates `SHA256SUMS` and GitHub artifact provenance attestation;
-6. uploads installers, updater artifacts, signatures, and manifests as a draft and verifies them
-   before publication.
-
-Updater signing authenticates in-app updates; it does not replace Authenticode or Apple Developer
-ID/notarization. Current Windows and macOS packages may show publisher warnings. Release notes must
-state that limitation, and clean-machine testing must cover download, first install, and upgrade
-through those warnings.
+The Ed25519 signature covers the Whisper manifest. Users verify the main Lite ZIP with
+`SHA256SUMS` and replace the executable manually. Windows and macOS builds may display a
+publisher warning.

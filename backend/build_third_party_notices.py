@@ -1,15 +1,12 @@
 import argparse
 import importlib.metadata
 import json
-import os
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_ROOT = PROJECT_ROOT / "frontend"
-TAURI_ROOT = FRONTEND_ROOT / "src-tauri"
 MAX_LICENSE_BYTES = 1024 * 1024
 LICENSE_PREFIXES = ("license", "licence", "copying", "notice")
 
@@ -116,76 +113,6 @@ def npm_notices() -> list[PackageNotice]:
     return notices
 
 
-def cargo_notices() -> list[PackageNotice]:
-    target = os.getenv("TAURI_ENV_TARGET_TRIPLE", "").strip()
-    if not target:
-        rustc = subprocess.run(
-            ["rustc", "-vV"],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        target = next(
-            (
-                line.removeprefix("host: ").strip()
-                for line in rustc.stdout.splitlines()
-                if line.startswith("host: ")
-            ),
-            "",
-        )
-    if not target:
-        raise RuntimeError("Could not determine the Cargo target triple for notices")
-
-    result = subprocess.run(
-        [
-            "cargo",
-            "metadata",
-            "--locked",
-            "--format-version",
-            "1",
-            "--filter-platform",
-            target,
-        ],
-        cwd=TAURI_ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    if result.returncode:
-        detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ""
-        raise RuntimeError(f"Cargo metadata failed for {target}: {detail}")
-    metadata = json.loads(result.stdout)
-    workspace_members = set(metadata.get("workspace_members", []))
-    notices: list[PackageNotice] = []
-    for package in metadata.get("packages", []):
-        if package.get("id") in workspace_members:
-            continue
-        package_dir = Path(package["manifest_path"]).parent
-        explicit_license = package.get("license_file")
-        texts = {
-            text
-            for child in package_dir.iterdir()
-            if _is_license_name(child.name) and (text := _read_license(child))
-        }
-        if explicit_license and (
-            text := _read_license(package_dir / explicit_license)
-        ):
-            texts.add(text)
-        notices.append(
-            PackageNotice(
-                "Cargo",
-                package["name"],
-                package["version"],
-                _declared_license(
-                    package.get("license") or package.get("license_file")
-                ),
-                tuple(sorted(texts)),
-            )
-        )
-    return notices
-
-
 def render_notices(packages: list[PackageNotice]) -> str:
     ordered = sorted(
         packages,
@@ -249,14 +176,12 @@ def build_notices(
     *,
     include_python: bool,
     include_npm: bool,
-    include_cargo: bool,
 ) -> Path:
     packages: list[PackageNotice] = []
     selected = []
     for name, enabled, collector in (
         ("Python", include_python, python_notices),
         ("npm", include_npm, npm_notices),
-        ("Cargo", include_cargo, cargo_notices),
     ):
         if enabled:
             collected = collector()
@@ -278,13 +203,11 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--python", action="store_true", dest="include_python")
     parser.add_argument("--npm", action="store_true", dest="include_npm")
-    parser.add_argument("--cargo", action="store_true", dest="include_cargo")
     args = parser.parse_args()
     build_notices(
         args.output,
         include_python=args.include_python,
         include_npm=args.include_npm,
-        include_cargo=args.include_cargo,
     )
 
 

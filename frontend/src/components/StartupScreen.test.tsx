@@ -4,14 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import StartupScreen from "./StartupScreen";
 
-const tauri = vi.hoisted(() => ({
-  openAppDataDirectory: vi.fn().mockResolvedValue(true),
-  openLogsDirectory: vi.fn().mockResolvedValue(true),
-  restartApplication: vi.fn().mockResolvedValue(true)
-}));
-
-vi.mock("../tauri", () => tauri);
-
 describe("StartupScreen", () => {
   it("shows an actionable permission hint and recovery actions", () => {
     const onRetry = vi.fn();
@@ -27,10 +19,17 @@ describe("StartupScreen", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent(/权限|permission/i);
     fireEvent.click(screen.getByRole("button", { name: /重试|Retry/ }));
-    fireEvent.click(screen.getByRole("button", { name: /打开日志|Open logs/ }));
 
     expect(onRetry).toHaveBeenCalledOnce();
-    expect(tauri.openLogsDirectory).toHaveBeenCalledOnce();
+  });
+
+  it("only offers retry and terminal recovery guidance in a browser", () => {
+    const onRetry = vi.fn();
+    render(<LocaleProvider><StartupScreen state="error" onRetry={onRetry} /></LocaleProvider>);
+    expect(screen.getByRole("alert")).toHaveTextContent(/终端|terminal/);
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /重试|Retry/ }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("renders a non-error startup status", () => {

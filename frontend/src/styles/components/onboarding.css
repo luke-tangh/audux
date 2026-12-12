@@ -71,6 +71,10 @@
   gap: 10px;
 }
 
+.onboarding-folder-row > :only-child {
+  grid-column: 1 / -1;
+}
+
 .onboarding-actions {
   display: flex;
   justify-content: flex-end;

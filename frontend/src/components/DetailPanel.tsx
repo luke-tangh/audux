@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, api, endpointPrivacyWarning } from "../api";
 import type { AudioItem, Playlist, TranscriptSegmentEdit } from "../types";
-import { pickAudioFile } from "../tauri";
 import { Button, PanelCard, Tabs } from "./ui";
 import { useDialog } from "./dialog/UnifiedDialog";
 import AiTab from "./detail/AiTab";
@@ -348,13 +347,6 @@ export default function DetailPanel({
     }
   }
 
-  async function chooseRelocateFile() {
-    const selected = await pickAudioFile();
-    if (selected) {
-      setRelocatePath(selected);
-    }
-  }
-
   async function relocate() {
     const path = relocatePath.trim();
     if (!path) return;
@@ -516,10 +508,10 @@ export default function DetailPanel({
 
         {activeTab === "file" && (
           <FileTab
+            key={audio.id}
             audio={audio}
             relocatePath={relocatePath}
             onRelocatePathChange={setRelocatePath}
-            onChooseRelocateFile={chooseRelocateFile}
             onRelocate={relocate}
             onUploadCover={uploadCover}
             onDeleteCover={deleteCover}

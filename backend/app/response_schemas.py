@@ -872,6 +872,13 @@ class DatabaseBackupResponse(ResponseModel):
     compatibility_error: str | None = None
 
 
+class LiteUpdateResponse(ResponseModel):
+    current_version: str
+    latest_version: str
+    available: bool
+    archive_name: str | None
+
+
 class ApplicationUpdatePreparationResponse(OkResponse):
     current_version: str
     target_version: str
