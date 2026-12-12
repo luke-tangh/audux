@@ -18,20 +18,20 @@
     "test:visual:update": "playwright test --config playwright.config.ts --update-snapshots"
   },
   "dependencies": {
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.5",
-    "@vitejs/plugin-react": "6.1.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "i18next": "^26.4.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "react-i18next": "^17.0.12",
     "typescript": "6.0.3",
-    "vite": "8.2.2"
+    "vite": "8.4.2"
   },
   "devDependencies": {
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.2",
     "@testing-library/jest-dom": "^7.0.1",
-    "@testing-library/react": "^16.3.2",
+    "@testing-library/react": "^16.3.3",
     "@vitest/coverage-v8": "^4.1.11",
     "jsdom": "^30.0.1",
     "vitest": "^4.1.10"
