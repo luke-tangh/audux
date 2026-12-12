@@ -53,8 +53,8 @@ Lite 会保存当前播放位置和偏好，再停止本机服务。也可在另
 
 ## 开发环境要求
 
-- Python 3.12（项目声明范围为 `>=3.12,<3.13`）
-- [uv](https://docs.astral.sh/uv/)
+- Python 3.12（项目声明范围为 `>=3.12.16,<3.13`）
+- [uv](https://docs.astral.sh/uv/) 0.13.6+
 - Node.js 22.22.2+ 的 22.x、24.15.0+ 的 24.x，或 26+
 
 请使用当前系统的 Node.js 和 npm。在 WSL 中单独安装依赖，避免复用 Windows 下的 `node_modules`。

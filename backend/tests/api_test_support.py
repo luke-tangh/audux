@@ -40,7 +40,8 @@ class AsgiTestClient:
         return None
 
 
-async def run_sync_endpoint_inline(function, *args, **kwargs):
+# FastAPI forwards a keyword named "function" to the callable.
+async def run_sync_endpoint_inline(function, /, *args, **kwargs):
     return function(*args, **kwargs)
 
 

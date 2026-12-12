@@ -14,6 +14,7 @@ from build_support import (
     RELEASE_ASSETS_DIR,
     prepare_whisper_manifest_public_key,
     PROJECT_LICENSE_PATH,
+    verify_bundled_certificates,
 )
 from build_third_party_notices import build_notices
 
@@ -135,6 +136,7 @@ def main() -> None:
     built = ROOT / "dist" / executable_name
     if not built.is_file():
         raise RuntimeError(f"Browser-lite executable not found: {built}")
+    verify_bundled_certificates(built)
     if platform.system().lower() != "windows":
         built.chmod(built.stat().st_mode | 0o111)
 

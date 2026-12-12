@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import zipfile
 from pathlib import Path
 
@@ -83,14 +84,19 @@ def test_release_workflow_uploads_component_descriptors() -> None:
     assert "fail_on_unmatched_files: true" in workflow
     assert "uses: ./.github/workflows/quality-gates.yml" in workflow
     assert "permissions:\n      contents: write" in workflow
-    assert "uses: actions/checkout@v" not in workflow
-    assert (
-        "uses: softprops/action-gh-release@"
-        "3d0d9888cb7fd7b750713d6e236d1fcb99157228"
-    ) in workflow
+    assert "uses: softprops/action-gh-release@" in workflow
     assert "needs: [release-context, build-lite]" in workflow
     assert "backend/build_browser_lite.py" in workflow
     assert "backend/build_whisper_companion.py" in workflow
     assert "Check packaged Lite version" in workflow
     assert "release-metadata/latest.json" not in workflow
     assert "TAURI_SIGNING_PRIVATE_KEY" not in workflow
+
+
+def test_external_actions_are_pinned_to_full_commits() -> None:
+    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    for path in workflows.glob("*.y*ml"):
+        workflow = path.read_text(encoding="utf-8")
+        for action in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*(\S+)", workflow):
+            if not action.startswith("./"):
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path.name, action)
