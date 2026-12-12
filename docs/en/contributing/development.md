@@ -121,3 +121,22 @@ keys, user media, or databases.
 
 Run `git diff --check`. Keep `frontend/node_modules/`, `frontend/dist-lite/` and PyInstaller
 `build/` and `dist/` outputs out of commits.
+
+## Submit a change
+
+1. Fetch `origin`, fast-forward `main`, and create a short-lived branch for one change.
+   Keep commits focused and review `git diff --cached` and `git diff --cached --check`.
+2. Run the relevant checks above with temporary data. When changing release tooling, also run
+   `python -m pytest scripts/test_clean_local_branches.py` from the repository root.
+3. Open a PR targeting `main`. Describe the change, tests, skipped platforms, risks, and recovery
+   plan. Keep credentials, local paths and library data out of logs and screenshots.
+4. Keep the branch up to date and resolve all review threads. The five required GitHub Actions
+   checks cover backend tests and retrieval, frontend checks and build, Chromium visual and
+   accessibility tests, and Lite tests on Windows and macOS. Fix failures on the PR branch.
+5. Use squash merge or squash auto-merge after checks pass. The protected branch requires
+   linear history and applies to admins too. After merging, fast-forward local `main`.
+   Run `python scripts/clean_local_branches.py` to preview branches with a verified merged PR.
+   Use `--delete` only for branches you intend to remove.
+
+For a new version, follow the [release checklist](release-checklist.md). Merging a PR does
+not publish a release. Run both manual builds on the intended commit before tagging.

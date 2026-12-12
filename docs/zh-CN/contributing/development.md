@@ -115,3 +115,20 @@ npm run test:visual
 | 打包和发布 | 在各目标系统[构建 Lite 与 Whisper](building.md)并校验两个 ZIP |
 
 提交前运行 `git diff --check`。不要提交 `frontend/dist-lite/`、`frontend/node_modules/` 或 PyInstaller 的 `build/`、`dist/` 产物。
+
+## 提交变更
+
+1. 同步 `origin`，将本地 `main` 快进至远端最新提交，再为本次变更创建独立分支。
+   每个提交聚焦一件事。提交前检查 `git diff --cached` 和 `git diff --cached --check`。
+2. 用临时数据运行相关测试。修改发布工具时，在仓库根目录补跑
+   `python -m pytest scripts/test_clean_local_branches.py`。
+3. 创建目标为 `main` 的 PR，说明改动、实测范围、跳过的平台、风险和回滚办法。
+   日志和截图中不得包含凭据、用户路径或真实资料库数据。
+4. 保持分支与主线同步，解决所有评审讨论。五项必需检查分别覆盖后端与检索评测、
+   前端测试与构建、Chromium 视觉与无障碍、Windows Lite、macOS Lite。检查失败时在原分支修复。
+5. 通过检查后使用 Squash 合并，也可以启用 Squash 自动合并。管理员同样遵守分支保护和
+   线性历史要求。合并后快进本地 `main`，运行 `python scripts/clean_local_branches.py`
+   预览已确认 PR 合并的分支。仅在确认要删除这些分支时加 `--delete`。
+
+准备新版本时请遵循[发布清单](release-checklist.md)。合并 PR 不会公开发布。
+在打标签前，使用计划发布的同一提交完成两次手动构建。

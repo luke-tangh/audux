@@ -4,3 +4,5 @@ apply.py
 .coverage
 coverage.xml
 htmlcov/
+
+scripts/__pycache__/
