@@ -174,7 +174,7 @@ export function isProbablyLocalEndpoint(endpoint: string): boolean {
   try {
     const host = new URL(endpoint).hostname.toLowerCase();
     return host === "localhost" || host.endsWith(".localhost") ||
-      host === "127.0.0.1" || host.startsWith("127.") ||
+      /^127(?:\.\d{1,3}){3}$/.test(host) ||
       host === "::1" || host === "[::1]";
   } catch {
     return false;

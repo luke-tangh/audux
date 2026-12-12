@@ -27,6 +27,7 @@ from ..models import AITask, AudioItem, Setting, now_iso
 from ..schemas import LLMModelDiscoveryConfig
 from ..task_repository import get_active_task
 from .errors import ServiceError
+from .settings_service import validate_llm_endpoint
 from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error
 from .whisper_component_service import is_whisper_companion_available
 
@@ -34,11 +35,26 @@ from .whisper_component_service import is_whisper_companion_available
 logger = get_logger(__name__)
 
 
-async def discover_llm_models(payload: LLMModelDiscoveryConfig) -> dict:
-    endpoint = payload.endpoint.strip()
+def _probe_endpoint(session: Session, requested: str) -> str:
+    endpoint = validate_llm_endpoint(requested)
     if not endpoint:
         raise ServiceError(400, "endpoint is required", "ai.endpoint_required")
+    if not ensure_llm_endpoint_allowed(session, endpoint):
+        return endpoint
 
+    # Remote probes must use the exact provider authorized in settings.
+    saved = session.get(Setting, "llm.endpoint")
+    allowed = validate_llm_endpoint(saved.value) if saved and saved.value else ""
+    if not allowed or allowed != endpoint:
+        raise ServiceError(
+            400, "Save and allow the remote LLM endpoint before testing it.",
+            "security.remote_llm_not_allowed",
+        )
+    return allowed
+
+
+async def discover_llm_models(session: Session, payload: LLMModelDiscoveryConfig) -> dict:
+    endpoint = _probe_endpoint(session, payload.endpoint)
     warning = _llm_privacy_warning(endpoint)
 
     try:
@@ -50,9 +66,9 @@ async def discover_llm_models(payload: LLMModelDiscoveryConfig) -> dict:
     except Exception as error:
         raise ServiceError(
             400,
-            f"Failed to discover LLM models: {error}",
+            "Failed to discover LLM models",
             "ai.model_discovery_failed",
-            {"error": str(error)},
+            {"error": "Model discovery failed"},
         ) from error
 
     return {
@@ -120,16 +136,17 @@ def enqueue_analyze(session: Session, audio_id: int) -> dict:
     }
 
 
-async def test_llm_config(payload) -> dict:
+async def test_llm_config(session: Session, payload) -> dict:
     if not payload.endpoint or not payload.model_name:
         raise ServiceError(400, "endpoint and model_name are required")
 
-    warning = _llm_privacy_warning(payload.endpoint)
+    endpoint = _probe_endpoint(session, payload.endpoint)
+    warning = _llm_privacy_warning(endpoint)
 
     try:
         started_at = time.perf_counter()
         response = await call_openai_compatible_chat(
-            endpoint=payload.endpoint,
+            endpoint=endpoint,
             model_name=payload.model_name,
             api_key=payload.api_key or None,
             timeout=payload.timeout,
@@ -149,7 +166,7 @@ async def test_llm_config(payload) -> dict:
 
         content = get_ai_message_content(response)
         capabilities = await probe_openai_compatible_capabilities(
-            endpoint=payload.endpoint,
+            endpoint=endpoint,
             model_name=payload.model_name,
             api_key=payload.api_key or None,
             timeout=payload.timeout,
@@ -173,7 +190,7 @@ async def test_llm_config(payload) -> dict:
         }
 
     except Exception as e:
-        raise ServiceError(400, str(e)) from e
+        raise ServiceError(400, "LLM connection test failed") from e
 
 
 def list_ai_tasks(

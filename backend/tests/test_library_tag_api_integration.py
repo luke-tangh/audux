@@ -239,3 +239,20 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
             json={"tags": ["new"], "source": "user"},
         )
         assert missing_audio.status_code == 404, missing_audio.text
+
+    @pytest.mark.parametrize("route", ["/library-roots", "/library-roots/import"])
+    def test_library_selection_rejects_relative_and_parent_paths(self, route):
+        for path in [".", str(self.library / ".."), "bad\x00path"]:
+            response = self.client.post(
+                route, headers=self.auth_headers(include_client=True), json={"path": path}
+            )
+            assert response.status_code == 400
+
+    def test_relocate_checks_membership_before_reading_file(self):
+        response = self.client.post(
+            f"/audio-items/{self.audio.id}/relocate",
+            headers=self.auth_headers(include_client=True),
+            json={"file_path": str(self.root_path / "outside.mp3")},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "audio.outside_library"

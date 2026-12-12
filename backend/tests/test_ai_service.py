@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import Session
 
 from app.services import ai_service
 from app.services.errors import ServiceError
@@ -20,6 +21,7 @@ def test_discovers_llm_models_with_unsaved_endpoint_config(
 
     result = asyncio.run(
         ai_service.discover_llm_models(
+            Session(),
             SimpleNamespace(
                 endpoint=" http://127.0.0.1:1234/v1 ",
                 api_key="secret",
@@ -46,6 +48,7 @@ def test_model_discovery_wraps_endpoint_errors(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ServiceError) as captured:
         asyncio.run(
             ai_service.discover_llm_models(
+                Session(),
                 SimpleNamespace(
                     endpoint="http://localhost:11434/v1",
                     api_key=None,
@@ -55,4 +58,4 @@ def test_model_discovery_wraps_endpoint_errors(monkeypatch: pytest.MonkeyPatch):
         )
 
     assert captured.value.code == "ai.model_discovery_failed"
-    assert captured.value.params == {"error": "service unavailable"}
+    assert captured.value.params == {"error": "Model discovery failed"}

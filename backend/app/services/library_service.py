@@ -1,4 +1,3 @@
-from pathlib import Path
 from typing import Optional
 
 from sqlalchemy.exc import IntegrityError
@@ -8,6 +7,7 @@ from ..logger import get_logger
 from ..models import AudioItem, LibraryRoot, ScanTask, now_iso
 from ..scanner import scan_library_root
 from .errors import ServiceError
+from .media_paths import absolute_media_path, resolve_media_selection
 from .task_state import get_active_scan_task, is_unique_constraint_error
 
 
@@ -15,11 +15,14 @@ logger = get_logger(__name__)
 
 
 def _validated_library_path(path_value: str) -> str:
-    path = str(Path(path_value).expanduser().resolve())
-
-    if not Path(path).exists() or not Path(path).is_dir():
+    try:
+        selection = absolute_media_path(path_value)
+        path = resolve_media_selection(selection, selection.parent)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ServiceError(400, "Invalid directory") from error
+    if path is None or not path.is_dir():
         raise ServiceError(400, "Invalid directory")
-    return path
+    return str(path)
 
 
 def _ensure_library_path_available(session: Session, path: str) -> None:

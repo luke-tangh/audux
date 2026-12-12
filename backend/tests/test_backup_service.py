@@ -137,6 +137,15 @@ class TestDatabaseBackupService:
             )
             session.commit()
 
+    def test_snapshot_check_errors_do_not_expose_internal_details(self, monkeypatch):
+        def unavailable(path):
+            raise OSError("private database path")
+
+        monkeypatch.setattr(db, "open_readonly", unavailable)
+        monkeypatch.setattr(db, "_database_schema_version", unavailable)
+        assert backup_service._integrity_error(db.DB_PATH) == "Unable to check backup integrity"
+        assert backup_service._schema_state(db.DB_PATH) == (None, "Unable to read backup schema")
+
     def test_create_list_validate_delete_and_reject_unsafe_ids(self):
         self.set_value("preserved")
         created = self.create_backup("整理标签之前")
@@ -387,3 +396,6 @@ class TestDatabaseBackupService:
         result = json.loads(backup_service.RESTORE_RESULT_PATH.read_text())
         assert result["status"] == "rolled_back"
         assert "injected" in result["error"]
+        public = backup_service.get_database_restore_status()["last_result"]
+        assert "injected" not in public["error"]
+        assert public["status"] == "rolled_back"

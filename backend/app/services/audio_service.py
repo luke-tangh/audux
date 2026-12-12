@@ -32,7 +32,7 @@ from .audio_query import (
 from .errors import ServiceError
 from .media_paths import (
     delete_managed_cover_file,
-    find_library_root_id_for_path,
+    path_within_configured_root,
     mark_audio_missing_if_unavailable_no_commit,
 )
 from .task_state import parse_task_output_payload
@@ -266,20 +266,10 @@ def relocate_audio_item(
     if not item:
         raise ServiceError(404, "Audio item not found")
 
-    new_path = Path(file_path_value).expanduser().resolve()
-
-    if not new_path.exists() or not new_path.is_file():
-        raise ServiceError(400, "Invalid audio file path")
-
+    new_path, root = path_within_configured_root(session, file_path_value)
     if new_path.suffix.lower() not in SUPPORTED_EXTS:
         raise ServiceError(400, "Unsupported audio format")
-
-    library_root_id = find_library_root_id_for_path(session, new_path)
-    if library_root_id is None:
-        raise ServiceError(
-            400,
-            "Audio file path must be within a configured library root",
-        )
+    library_root_id = root.id
 
     exists = session.exec(
         select(AudioItem).where(

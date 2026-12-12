@@ -25,38 +25,11 @@ from ..models import (
 from ..search import rebuild_audio_search_index
 from ..time_utils import utc_timestamp_iso
 from .errors import ServiceError
+from .media_paths import path_within_configured_root
 
 
 def _display_title(item: AudioItem) -> str:
     return item.title_user or item.title_original or item.file_name
-
-
-def path_within_configured_root(
-    session: Session,
-    path_value: str,
-) -> tuple[Path, LibraryRoot]:
-    try:
-        candidate = Path(path_value).expanduser().resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise ServiceError(400, "Invalid audio file path", "audio.invalid_path") from error
-    if not candidate.is_file():
-        raise ServiceError(400, "Invalid audio file path", "audio.invalid_path")
-    matches: list[tuple[int, LibraryRoot]] = []
-    for root in session.exec(select(LibraryRoot)).all():
-        try:
-            resolved_root = Path(root.path).expanduser().resolve(strict=True)
-            candidate.relative_to(resolved_root)
-            matches.append((len(resolved_root.parts), root))
-        except (OSError, RuntimeError, ValueError):
-            continue
-    if not matches:
-        raise ServiceError(
-            400,
-            "Audio file path must be within a configured library root",
-            "audio.outside_library",
-        )
-    matches.sort(key=lambda match: match[0], reverse=True)
-    return candidate, matches[0][1]
 
 
 def same_path(left: str, right: Path) -> bool:

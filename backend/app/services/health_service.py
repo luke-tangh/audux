@@ -24,10 +24,10 @@ from .health_task_service import (
     task_cancel_requested as _task_cancel_requested,
     update_task_progress as _update_task_progress,
 )
+from .media_paths import path_within_configured_root as _path_within_configured_root
 from .relink_service import (
     commit_safe_relink as _commit_safe_relink,
     find_relink_candidates,
-    path_within_configured_root as _path_within_configured_root,
     preview_safe_relink,
     same_path as _same_path,
 )

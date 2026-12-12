@@ -255,6 +255,7 @@ describe("local API client", () => {
     }
 
     expect(isProbablyLocalEndpoint("not-a-url")).toBe(false);
+    expect(isProbablyLocalEndpoint("https://127.models.example/v1")).toBe(false);
     expect(isProbablyLocalEndpoint("https://example.com/v1")).toBe(false);
     expect(endpointPrivacyWarning("https://example.com/v1")).toBeTruthy();
     expect(asrEndpointPrivacyWarning("https://example.com/v1")).toBeTruthy();

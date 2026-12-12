@@ -136,7 +136,8 @@ llm.temperature
 llm.allow_remote_endpoint
 ```
 
-连接测试会探测结构化输出和 tool calling。Provider 不支持 tool calling 时仍可进行普通
+本机回环地址无需保存即可获取模型列表和测试连接。对于远程服务，请先允许远程访问并等待设置保存，
+然后再对已保存的地址执行测试。连接测试会探测结构化输出和 tool calling。Provider 不支持 tool calling 时仍可进行普通
 生成，但不会进入 Agent 工具执行路径。非 loopback endpoint 必须显式允许，并会收到相关
 音频 metadata 与 Transcript；请只连接可信的本地、内网或私有服务。
 

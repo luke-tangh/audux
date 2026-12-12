@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import math
 import os
 import threading
@@ -126,14 +127,15 @@ def get_session() -> ort.InferenceSession:
 def get_vad_status() -> dict:
     try:
         session = get_session()
-    except Exception as error:
+    except Exception:
+        logging.getLogger(__name__).exception("Could not initialize Silero VAD")
         return {
             "available": False,
             "model_available": MODEL_PATH.is_file(),
             "runtime_version": ort.__version__,
             "provider": None,
             "model": MODEL_FILE_NAME,
-            "error": str(error),
+            "error": "Unable to initialize the speech detection model",
         }
 
     return {
