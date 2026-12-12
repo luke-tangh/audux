@@ -24,6 +24,8 @@ still stops the service directly. Scheduled database restores take effect on the
 
 ### Switch from the desktop app to Lite
 
+Desktop support has ended. The old update check may fail. Download the Lite ZIP manually.
+
 1. Finish or cancel work, resolve any pending restore, then create and validate a database
    snapshot under Settings > Maintenance. Keep the old program and original audio. Fully quit
    the old app and its MCP processes. Never run both versions against the same library.

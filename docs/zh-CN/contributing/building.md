@@ -80,7 +80,7 @@ openssl pkey -in audux-whisper-manifest-private.pem \
 
 ## 发布流程
 
-`Internal Builds and v1 Release` 工作流执行质量检查，在 Linux x64、Windows x64 与 macOS
+`Internal Builds and Lite Release` 工作流执行质量检查，在 Linux x64、Windows x64 与 macOS
 Apple Silicon 各自的运行器上构建。每个 ZIP 只含一个可执行文件、`LICENSE` 和
 `THIRD_PARTY_NOTICES.txt`。Lite 包含 Python 与 npm 许可清单，Whisper 组件包含 Python 许可清单。
 
@@ -89,11 +89,11 @@ Apple Silicon 各自的运行器上构建。每个 ZIP 只含一个可执行文�
 2. 从 `main` 手动运行并设置 `signed_preflight=true`，使用 `release` 环境。预演和正式发布
    都会在构建前检查本版本的中英文发布说明是否存在且非空。工作流对 Whisper
    清单签名并验签，汇总[发布清单](release-checklist.md)列出的 9 个文件，生成来源证明并保留候选包，不公开发布。
-3. 公开发布须使用与 `VERSION` 一致的稳定标签 `v1.<minor>.<patch>`，提交必须位于 `main`
+3. 公开发布须使用与 `VERSION` 一致的稳定标签 `v2.<minor>.<patch>`，提交必须位于 `main`
    历史中，并有中英文发布说明。工作流会重新下载草稿中的文件，核对文件集合及 SHA-256 后再发布。
 
-仓库使用 `v1.*.*` 作为发布工作流和 `release` 环境的标签匹配模式。标签规则集保护
-`refs/tags/v1.*.*` 的创建、修改和删除。签名环境仅允许上述标签和 `main` 分支。
+仓库使用 `v2.*.*` 作为发布工作流和 `release` 环境的标签匹配模式。标签规则集保护
+`refs/tags/v2.*.*` 的创建、修改和删除。签名环境仅允许上述标签和 `main` 分支。
 
 Ed25519 签名覆盖 Whisper 清单。用户依据 `SHA256SUMS` 校验 Lite 主程序压缩包，手动替换可执行文件。
 Windows 和 macOS 可能显示未知发布者提示。

@@ -74,7 +74,7 @@ def test_release_workflow_uploads_component_descriptors() -> None:
     assert "release-metadata/whisper-components.json" in workflow
     assert "backend/release_artifacts.py assemble" in workflow
     assert "signed_preflight:" in workflow
-    assert '- "v1.*.*"' in workflow
+    assert '- "v2.*.*"' in workflow
     assert "backend/validate_release_context.py" in workflow
     assert "needs.release-context.outputs.mode == 'signed'" in workflow
     assert "macos-arm64" in workflow

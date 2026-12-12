@@ -120,7 +120,8 @@ def historical_app(version: str, seed: bool) -> None:
         session.commit()
         rebuild_audio_search_index(session, 1)
         if version == "1.0.0":
-            backup_service.prepare_application_update(session, "1.0.1")
+            target = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+            backup_service.prepare_application_update(session, target)
         else:
             backup_service.create_database_backup(session, "legacy")
 

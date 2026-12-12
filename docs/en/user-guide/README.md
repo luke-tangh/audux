@@ -10,4 +10,4 @@ Read these guides in order when setting up Audux:
 4. [Troubleshoot common failures](troubleshooting.md)
 
 For stable formats, provider contracts, and rollback guarantees, use the
-[v1 compatibility contract](../reference/compatibility.md) as the authority.
+[v2 compatibility contract](../reference/compatibility.md) as the authority.

@@ -23,8 +23,8 @@ workflows into one library without modifying the original audio files.
   archives, redacted diagnostics, and a single Lite executable for your browser.
 
 See the [product roadmap](docs/en/project/roadmap.md),
-[v1 compatibility contract](docs/en/reference/compatibility.md), and
-[v1.0.0 release notes](docs/en/releases/v1.0.0.md) for the exact release boundaries.
+[v2 compatibility contract](docs/en/reference/compatibility.md), and
+[v2.0.0 release notes](docs/en/releases/v2.0.0.md) for the exact release boundaries.
 
 ## Run Audux Lite
 
@@ -79,12 +79,12 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
 | [Getting started](docs/en/user-guide/getting-started.md) | Distribution modes, first launch, and basic workflow |
 | [AI, ASR, and MCP configuration](docs/en/user-guide/configuration.md) | Whisper, external ASR, LLMs, long-audio chunking, and MCP |
 | [Data, backup, and security](docs/en/user-guide/data-and-security.md) | Data locations, backup and restore, archives, API, and privacy |
-| [v1 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
+| [v2 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
 | [Development and testing](docs/en/contributing/development.md) | Architecture, dependencies, tests, and change validation |
 | [Build and release validation](docs/en/contributing/building.md) | Lite, optional Whisper, manifest signing and release builds |
 | [Troubleshooting](docs/en/user-guide/troubleshooting.md) | Tokens, backend startup, providers, indexes, and task recovery |
-| [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v1 boundaries, and candidate enhancements |
-| [v1 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |
+| [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v2 boundaries, and candidate enhancements |
+| [v2 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |
 
 ## Repository layout
 
@@ -109,7 +109,7 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
   token, origin checks, and a client header for unsafe methods.
 - Remote ASR receives audio; remote LLMs receive relevant metadata and transcript text. Both
   require explicit opt-in.
-- v1.0 freezes database schema v6. An unsupported schema is rejected without modifying the
+- v2.0 retains database schema v6. An unsupported schema is rejected without modifying the
   database unless an explicit migration exists.
 - Agents do not receive arbitrary file, network, or shell access. Persistent changes require a
   frozen scope, preview, and approval.

@@ -6,7 +6,7 @@
    validation matrix.
 2. [Build and release validation](building.md) covers Lite, the optional Whisper companion,
    manifest signing and internal builds.
-3. [v1 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
+3. [v2 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
    providers, MCP, archives, and long-running gates.
 
 Read the repository’s `AGENTS.md` when present. Use temporary data for tests and keep user libraries and credentials out of build artifacts.

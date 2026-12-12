@@ -1,14 +1,14 @@
-# Audux v1.0 发布验证清单
+# Audux v2.0 发布验证清单
 
 [开发与贡献](README.md) · [中文文档首页](../README.md) · [English](../../en/contributing/release-checklist.md) · 简体中文
 
 > 手动执行 workflow 只验证候选构建，不创建公开 GitHub Release。只有完成本清单并留存
 > 三平台记录后，才可推送与 `VERSION` 一致的稳定版 tag。
 
-当前发布版本为 `1.0.0`，应用数据库 schema 为 v6，归档格式为 v1。版本号以仓库根目录
+当前 Lite 候选版本为 `2.0.0`，应用数据库 schema 为 v6，归档格式为 v1。版本号以仓库根目录
 `VERSION` 为准。
 
-这份清单用于 v1.0 候选构建和正式 tag。测试必须使用临时媒体库和测试数据目录，不要直接
+这份清单用于 v2.0 候选构建和正式 tag。测试必须使用临时媒体库和测试数据目录，不要直接
 拿唯一一份真实用户数据做升级或卸载测试。
 
 ## 1. 自动化预检
@@ -37,7 +37,7 @@ Lite 平台测试，复核[依赖安全公告](../reference/security-advisories.
 
 ## 2. 构建演练
 
-手动运行两次 `Internal Builds and v1 Release`。先从功能分支或 `main` 使用
+手动运行两次 `Internal Builds and Lite Release`。先从功能分支或 `main` 使用
 `signed_preflight=false` 执行无密钥内部构建。按 `VERSION` 准备非空的
 `docs/en/releases/v<版本号>.md` 和 `docs/zh-CN/releases/v<版本号>.md`。沿用上一版的
 页首导航，保留各自的文档首页链接，将语言切换链接指向本版本的另一语言页面。
@@ -113,7 +113,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
   空间不足均应在切换前被拒绝。
 - Lite 保留待恢复请求并明确提示手动重启。
 - 模拟目标库初始化失败时自动换回恢复前快照，并在设置中显示 rolled-back 结果。
-- 从 `0.9.0-beta.1` schema v6 数据启动 `1.0.0`，确认无需迁移且数据未被改写；再按
+- 用 `0.9.0-beta.1` 和 `1.0.0` 的 schema v6 数据启动 Lite，确认无需迁移且数据未被改写；再按
   [兼容性契约](../reference/compatibility.md#弃用备份与回滚)用 `pre_update` 快照演练回滚。
 
 ## 5. Backend 生命周期与 Provider
@@ -134,7 +134,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
   校验通过；离线环境不得尝试下载 VAD 模型或 runtime。
 - 非 loopback ASR 和 LLM endpoint 仍显示隐私警告并需要显式允许。
 
-## 6. v1.0 归档、诊断与长期运行门槛
+## 6. v2.0 归档、诊断与长期运行门槛
 
 - 导出当前格式归档，解包核对 manifest、数据 SHA-256 和实体计数；搜索归档确认不含 API Key、
   本地 API Token、绝对媒体根路径和日志。
@@ -154,7 +154,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 
 核对两次演练、schema 兼容性、隐私、匿名评测与三平台验证记录。新版本须有中英文发布说明，
 产物须符合[兼容性契约](../reference/compatibility.md)。只有位于 `main` 历史中且与 `VERSION`
-一致的新稳定版标签 `v1.<minor>.<patch>` 才能进入公开发布。
+一致的新稳定版标签 `v2.<minor>.<patch>` 才能进入公开发布。
 
 工作流先创建草稿，重新下载全部文件并通过 `SHA256SUMS` 校验后才发布。发布后再次下载
 这 9 个文件，核对哈希、组件清单签名、许可清单和各平台启动结果。

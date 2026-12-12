@@ -11,7 +11,7 @@ from validate_release_context import (
 )
 
 
-def _repository(tmp_path: Path, version: str = "1.2.3") -> Path:
+def _repository(tmp_path: Path, version: str = "2.2.3") -> Path:
     (tmp_path / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     for locale in ("en", "zh-CN"):
         notes = tmp_path / "docs" / locale / "releases" / f"v{version}.md"
@@ -23,8 +23,8 @@ def _repository(tmp_path: Path, version: str = "1.2.3") -> Path:
 def _validate_push(
     repository: Path,
     *,
-    ref: str = "refs/tags/v1.2.3",
-    ref_name: str = "v1.2.3",
+    ref: str = "refs/tags/v2.2.3",
+    ref_name: str = "v2.2.3",
     is_ancestor: Callable[[str, str], bool] = lambda _commit, _main_ref: True,
 ) -> ReleaseContext:
     return validate_release_context(
@@ -38,8 +38,8 @@ def _validate_push(
     )
 
 
-@pytest.mark.parametrize("version", ["1.0.0", "1.2.3", "1.123.456"])
-def test_accepts_strict_stable_v1_versions(tmp_path: Path, version: str) -> None:
+@pytest.mark.parametrize("version", ["2.0.0", "2.2.3", "2.123.456"])
+def test_accepts_strict_stable_v2_versions(tmp_path: Path, version: str) -> None:
     repository = _repository(tmp_path, version)
 
     context = _validate_push(
@@ -54,20 +54,20 @@ def test_accepts_strict_stable_v1_versions(tmp_path: Path, version: str) -> None
 
 @pytest.mark.parametrize(
     "version",
-    ["0.9.9", "2.0.0", "1.2", "1.2.3-beta.1", "1.02.3", "1.2.03", "v1.2.3"],
+    ["0.9.9", "1.0.0", "3.0.0", "2.2", "2.2.3-beta.1", "2.02.3", "2.2.03", "v2.2.3"],
 )
-def test_rejects_versions_outside_strict_stable_v1(tmp_path: Path, version: str) -> None:
+def test_rejects_versions_outside_strict_stable_v2(tmp_path: Path, version: str) -> None:
     repository = _repository(tmp_path, version)
 
-    with pytest.raises(ReleaseContextError, match="stable v1.x version"):
+    with pytest.raises(ReleaseContextError, match="stable v2.x version"):
         _validate_push(repository)
 
 
 def test_rejects_tag_that_does_not_exactly_match_version(tmp_path: Path) -> None:
     repository = _repository(tmp_path)
 
-    with pytest.raises(ReleaseContextError, match="must be exactly v1.2.3"):
-        _validate_push(repository, ref="refs/tags/v1.2.4", ref_name="v1.2.4")
+    with pytest.raises(ReleaseContextError, match="must be exactly v2.2.3"):
+        _validate_push(repository, ref="refs/tags/v2.2.4", ref_name="v2.2.4")
 
 
 def test_rejects_release_commit_outside_main(tmp_path: Path) -> None:
@@ -84,7 +84,7 @@ def test_signed_builds_require_both_localized_release_notes(
     tmp_path: Path, event_name: str, locale: str, problem: str
 ) -> None:
     repository = _repository(tmp_path)
-    notes = repository / "docs" / locale / "releases" / "v1.2.3.md"
+    notes = repository / "docs" / locale / "releases" / "v2.2.3.md"
     if problem == "missing":
         notes.unlink()
     else:
@@ -130,7 +130,7 @@ def test_signed_preflight_requires_main(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("branch", ["main", "topic", "fix/lite"])
 def test_unsigned_preflight_does_not_require_notes(tmp_path: Path, branch: str) -> None:
-    (tmp_path / "VERSION").write_text("1.2.3\n", encoding="utf-8")
+    (tmp_path / "VERSION").write_text("2.2.3\n", encoding="utf-8")
 
     context = validate_release_context(
         repository_root=tmp_path,
@@ -150,8 +150,8 @@ def test_manual_build_rejects_tags(tmp_path: Path, signed: bool) -> None:
         validate_release_context(
             repository_root=_repository(tmp_path),
             event_name="workflow_dispatch",
-            ref="refs/tags/v1.2.3",
-            ref_name="v1.2.3",
+            ref="refs/tags/v2.2.3",
+            ref_name="v2.2.3",
             sha="tag-commit",
             signed_preflight=signed,
         )
@@ -181,4 +181,4 @@ def test_cli_appends_github_outputs(tmp_path: Path) -> None:
     )
 
     assert result == 0
-    assert output.read_text(encoding="utf-8") == "mode=unsigned\nversion=1.2.3\n"
+    assert output.read_text(encoding="utf-8") == "mode=unsigned\nversion=2.2.3\n"

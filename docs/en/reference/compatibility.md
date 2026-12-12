@@ -1,14 +1,15 @@
-# v1 stability and compatibility contract
+# v2 stability and compatibility contract
 
 [Reference and stability](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/reference/compatibility.md)
 
-This document defines the public compatibility boundary for Audux `1.0.0`. Versions follow SemVer:
+This document defines the public compatibility boundary for Audux Lite `2.0.0`. Versions follow SemVer:
 patch releases fix defects without breaking these contracts, minor releases add compatible
 capabilities, and breaking public-contract changes require a new major version.
 
 ## Supported platforms
 
+The desktop app and its update service are retired. [Switch to Lite manually](../user-guide/getting-started.md#switch-from-the-desktop-app-to-lite).
 Each platform builds the Lite ZIP and optional Whisper ZIP natively. Use a current browser.
 
 | Platform | Target | ZIP suffix |
@@ -23,11 +24,11 @@ and verify the ZIP checksum before replacing Lite. Historical releases retain th
 
 ## Data and formats
 
-- `1.0.x` uses database schema v6. `0.9.0-beta.1` used the same schema, so `1.0.0` opens that data
-  unchanged and does not rewrite the database for a version-label change.
+- Lite 2.0 opens schema v6 libraries from `0.9.0-beta.1` and `1.0.0` directly.
+  Changing the application version does not rewrite library records.
 - The database must have one valid `app_schema` marker. Older, newer, unmarked, or corrupt databases
   are rejected before table creation or writes, leaving the original untouched.
-- Portable archives are `audux-archive` v1 bound to schema v6. v1.0 imports only the current format,
+- Portable archives are `audux-archive` v1 bound to schema v6. Lite imports only the current format,
   first through dry-run and then transactionally into an empty library.
 - Saved-view queries, agent-session exports, restore requests, and Whisper component manifests are
   format v1 and remain strictly version-validated.
@@ -86,6 +87,6 @@ does not replace itself; rollback requires manually replacing the executable.
 - Audux does not modify, move, or delete original audio. Removing a library record is not deleting
   the source file.
 - Archives exclude original audio; imported records must be relinked inside trusted media roots.
-- Embeddings are optional. SQLite FTS5 is the reproducible v1.0 retrieval baseline.
+- Embeddings are optional. SQLite FTS5 is the reproducible Lite retrieval baseline.
 - ASR/LLM quality depends on the model and hardware. Unsupported model claims, tags, or corrections
   cannot bypass backend validation and user approval to become accepted content.

@@ -6,7 +6,7 @@
 
 1. [开发环境与测试](development.md)：仓库分层、依赖安装、开发命令和验证矩阵。
 2. [构建与发布验证](building.md)介绍 Lite、可选 Whisper 组件、清单签名和内部构建流程。
-3. [v1.0 发布验证清单](release-checklist.md)：三平台 smoke、恢复、Provider、MCP 和长期运行
+3. [v2.0 发布验证清单](release-checklist.md)：三平台 smoke、恢复、Provider、MCP 和长期运行
    门槛。
 
 若仓库根目录有 `AGENTS.md`，请先阅读。测试请使用临时数据，不要把用户资料库或凭据放入构建产物。

@@ -1,4 +1,4 @@
-name: Internal Builds and v1 Release
+name: Internal Builds and Lite Release
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
         type: boolean
   push:
     tags:
-      - "v1.*.*"
+      - "v2.*.*"
 
 permissions:
   contents: read

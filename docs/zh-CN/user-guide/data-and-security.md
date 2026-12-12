@@ -49,7 +49,7 @@ Lite 的文件选择窗口在运行 Audux 的计算机上打开，只把所选�
 
 ## 稳定 schema 策略
 
-`1.0.0` 冻结数据库 schema v6。`0.9.0-beta.1` 已使用相同 schema，因此升级到稳定版不需要
+Lite 2.0 与 `0.9.0-beta.1`、`1.0.0` 共用数据库 schema v6。切换到 Lite 无需
 转换数据。检测到较旧、较新、无有效 marker 或损坏的数据库时，应用会在建表或写入前拒绝
 启动，原文件保持不变。
 
@@ -77,7 +77,7 @@ Lite 的“创建升级前安全快照”会检查活动任务、待恢复请求
 
 ## 可移植归档与诊断包
 
-v1.0 归档格式 v1 带版本 manifest 和 SHA-256，覆盖 metadata、Tag、Playlist、保存视图、
+归档格式 v1 带版本 manifest 和 SHA-256，覆盖 metadata、Tag、Playlist、保存视图、
 Transcript revision、章节、质量 issue 与必要的 Agent 审计。导入必须先 dry-run，只接受
 当前 schema，并且只向空资料库执行事务导入；音频记录导入后标为缺失，等待安全重新关联。
 

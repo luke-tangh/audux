@@ -1,4 +1,4 @@
-# Audux v1.0 release validation checklist
+# Audux v2.0 release validation checklist
 
 [Development and contribution](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/contributing/release-checklist.md)
@@ -6,7 +6,7 @@
 > Manual workflow runs validate a candidate but do not create a public GitHub Release. Push a
 > stable tag matching `VERSION` only after all three-platform evidence has been retained.
 
-The current release is `1.0.0`, database schema v6, archive format v1. Tests use temporary media and
+The Lite release target is `2.0.0`, database schema v6, archive format v1. Tests use temporary media and
 data directories—never the only copy of real user data.
 
 ## 1. Automated preflight
@@ -37,7 +37,7 @@ full commit SHAs.
 
 ## 2. Build rehearsal
 
-Run `Internal Builds and v1 Release` from a topic branch or `main` with `signed_preflight=false`
+Run `Internal Builds and Lite Release` from a topic branch or `main` with `signed_preflight=false`
 for a keyless internal build. Merge nonempty `docs/en/releases/v<version>.md` and
 `docs/zh-CN/releases/v<version>.md` matching `VERSION` into `main`. Keep each language's
 documentation home link in the header and point the language switcher at the other page for
@@ -122,7 +122,7 @@ Using temporary schema-v6 data:
 - Lite retains a pending request and asks for manual restart.
 - Simulated target initialization failure rolls back to the pre-restore snapshot and reports
   `rolled-back`.
-- Open `0.9.0-beta.1` schema-v6 data in `1.0.0` without migration, then rehearse rollback with the
+- Open schema-v6 data from `0.9.0-beta.1` and `1.0.0` in Lite without migration, then rehearse rollback with the
   [compatibility contract](../reference/compatibility.md#deprecation-backup-and-rollback).
 
 ## 5. Backend lifecycle and providers
@@ -163,7 +163,7 @@ Using temporary schema-v6 data:
 Check both rehearsals, schema compatibility, privacy, anonymous evaluations and three-platform
 evidence. Confirm the new release has matching English and Chinese notes and the assets match
 the [compatibility contract](../reference/compatibility.md). Only a new stable
-`v1.<minor>.<patch>` tag matching `VERSION` on the history of `main` can publish.
+`v2.<minor>.<patch>` tag matching `VERSION` on the history of `main` can publish.
 
 The workflow creates a draft and verifies the downloaded assets against `SHA256SUMS` before
 publication. After publishing, download all nine files again and recheck hashes, the component

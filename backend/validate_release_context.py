@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-V1_VERSION_PATTERN = re.compile(r"^1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+V2_VERSION_PATTERN = re.compile(r"^2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 
 
 class ReleaseContextError(ValueError):
@@ -24,9 +24,9 @@ class ReleaseContext:
 
 def _read_version(version_file: Path) -> str:
     version = version_file.read_text(encoding="utf-8").strip()
-    if not V1_VERSION_PATTERN.fullmatch(version):
+    if not V2_VERSION_PATTERN.fullmatch(version):
         raise ReleaseContextError(
-            "VERSION must be a stable v1.x version in MAJOR.MINOR.PATCH form "
+            "VERSION must be a stable v2.x version in MAJOR.MINOR.PATCH form "
             "without leading zeroes"
         )
     return version

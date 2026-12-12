@@ -5,8 +5,8 @@
 Audux 是一款本地优先的私人音频知识库应用。它把本地音频扫描、播放与整理、
 Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，并且不会修改原始音频文件。
 
-本文档对应 `1.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
-[v1 稳定性与兼容性契约](reference/compatibility.md)。
+本文档对应 `2.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
+[v2 稳定性与兼容性契约](reference/compatibility.md)。
 
 ## 从这里开始
 
@@ -23,7 +23,7 @@ Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，
 | 分区 | 面向读者 | 内容 |
 | --- | --- | --- |
 | [用户指南](user-guide/README.md) | 用户与集成方 | 安装、首次使用、Provider、MCP、数据安全和故障处理 |
-| [参考与稳定契约](reference/README.md) | 用户、集成方与维护者 | v1 兼容边界、安全公告和受支持行为 |
+| [参考与稳定契约](reference/README.md) | 用户、集成方与维护者 | v2 兼容边界、安全公告和受支持行为 |
 | [开发与贡献](contributing/README.md) | 开发者与发布维护者 | 环境搭建、测试、构建、打包和发布验证 |
 | [项目规划](project/README.md) | 贡献者与产品维护者 | 当前路线图、已完成阶段和候选增强项 |
 | [发布记录](releases/README.md) | 所有读者 | 稳定版本与历史内部候选说明 |
@@ -45,7 +45,7 @@ Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，
   脱敏诊断包和在本机浏览器中运行的 Lite 单文件程序。
 
 详细能力与版本边界见[路线图](project/roadmap.md)、
-[v1 兼容性契约](reference/compatibility.md)和[v1.0.0 发布说明](releases/v1.0.0.md)。
+[v2 兼容性契约](reference/compatibility.md)和[v2.0.0 发布说明](releases/v2.0.0.md)。
 
 ## 开发快速开始
 
@@ -109,7 +109,7 @@ npm run dev
 - 运行数据默认位于 `~/.audux/`，自动化测试不得使用该目录。
 - 后端只绑定 `127.0.0.1`，敏感 API 受本地随机 Token、Origin 和客户端 Header 保护。
 - 远程 ASR 会发送音频，远程 LLM 会发送 metadata 与 Transcript；两者都必须显式允许。
-- v1.0 冻结数据库 schema v6；没有显式迁移路径的版本不匹配会拒绝启动且不修改数据库。
+- v2.0 沿用数据库 schema v6；没有显式迁移路径的版本不匹配会拒绝启动且不修改数据库。
 - Agent 不拥有任意文件、网络或 Shell 权限，正式写入必须经过范围冻结、预览与审批。
 
 具体备份、恢复和 API 调试方式见[数据、备份与安全](user-guide/data-and-security.md)。

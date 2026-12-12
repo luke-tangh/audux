@@ -14,4 +14,4 @@
 4. [故障排查](troubleshooting.md)：处理 Token、后端、Provider、搜索索引和任务状态问题。
 
 涉及稳定格式、Provider/MCP 公共契约或版本回滚时，以
-[v1 稳定性与兼容性契约](../reference/compatibility.md)为准。
+[v2 稳定性与兼容性契约](../reference/compatibility.md)为准。

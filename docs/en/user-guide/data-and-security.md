@@ -54,7 +54,7 @@ paths and API tokens. Lite compares versions and matches platform archives local
 
 ## Stable schema policy
 
-Audux `1.0.0` freezes database schema v6. `0.9.0-beta.1` used the same schema, so no conversion is
+Lite 2.0 shares schema v6 with `0.9.0-beta.1` and `1.0.0`, so no conversion is
 needed. Older, newer, unmarked, or corrupt databases are rejected before table creation or writes;
 the original file remains unchanged.
 

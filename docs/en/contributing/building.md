@@ -89,7 +89,7 @@ the old trust root is removed.
 
 ## Release workflow
 
-The `Internal Builds and v1 Release` workflow runs quality gates and builds Linux x64,
+The `Internal Builds and Lite Release` workflow runs quality gates and builds Linux x64,
 Windows x64 and macOS Apple Silicon packages on their respective runners. Each ZIP contains
 one executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Lite includes Python and npm notices.
 The optional companion includes Python notices.
@@ -102,12 +102,12 @@ The optional companion includes Python notices.
    release notes for the current version before building.
    It signs and verifies the Whisper manifest, assembles and attests the nine files listed
    in the [release checklist](release-checklist.md), and retains a candidate without publishing.
-3. A stable `v1.<minor>.<patch>` tag must match `VERSION`, point to a commit on the history of
+3. A stable `v2.<minor>.<patch>` tag must match `VERSION`, point to a commit on the history of
    `main` and have release notes in both languages. The workflow downloads the draft assets
    again and verifies their exact names and SHA-256 checksums before publication.
 
-The release workflow and the `release` environment match tags with `v1.*.*`. The tag ruleset
-restricts creation, updates and deletion of `refs/tags/v1.*.*`. Only those tags and the
+The release workflow and the `release` environment match tags with `v2.*.*`. The tag ruleset
+restricts creation, updates and deletion of `refs/tags/v2.*.*`. Only those tags and the
 `main` branch can use the signing environment.
 
 The Ed25519 signature covers the Whisper manifest. Users verify the main Lite ZIP with

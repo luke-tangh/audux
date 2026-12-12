@@ -3,9 +3,9 @@
 [Project planning](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/project/roadmap.md)
 
-> Updated 2026-08-28. The current stable version is `1.0.0`, database schema v6, archive format v1.
+> Updated 2026-12-12. The Lite candidate is `2.0.0`, database schema v6, archive format v1.
 > v0.x versions are retained as internal beta history. The
-> [compatibility contract](../reference/compatibility.md) defines the public v1 boundary.
+> [compatibility contract](../reference/compatibility.md) defines the public v2 boundary.
 
 ## Current assessment
 
@@ -160,11 +160,12 @@ allowing framework data models to redefine product data.
 | v0.8 | Transcription, validation, tags, and correction loop | Complete |
 | v0.9 | Safe operation agent, MCP, archives, and release hardening | Complete |
 | v1.0 | Stable agent-native local audio knowledge base | Released |
-| v1.0.x | Stability, upgrades, and platform trust | Planned |
-| v1.1 | Optional hybrid semantic retrieval | Planned |
-| v1.2 | Bookmarks, clips, and personal notes | Planned |
-| v1.3 | Transcript Studio | Candidate |
-| v1.4 | Continuous ingestion and evidence-backed outputs | Candidate |
+| v2.0 | Lite distribution and manual migration of schema v6 libraries | Candidate |
+| v2.0.x | Stability, upgrades, and platform trust | Planned |
+| v2.1 | Optional hybrid semantic retrieval | Planned |
+| v2.2 | Bookmarks, clips, and personal notes | Planned |
+| v2.3 | Transcript Studio | Candidate |
+| v2.4 | Continuous ingestion and evidence-backed outputs | Candidate |
 
 ## v0.5: core workflow baseline
 
@@ -258,18 +259,20 @@ Implementation freezes schema v6, archive v1, Provider/MCP contracts, offline de
 deletion semantics. The [compatibility contract](../reference/compatibility.md) and
 [release checklist](../contributing/release-checklist.md) govern public tagging.
 
-## Post-v1.0 release line
+## Lite 2.0 and later releases
+
+2.0 retires desktop installers and desktop updates. Lite keeps schema v6 and archive format v1.
 
 The release line follows this order: establish trust, improve retrieval, deepen personal knowledge,
 refine transcripts, then automate ingestion. Version numbers express outcomes and dependency order,
 not precommitted dates. Before implementation, every minor release still needs an ADR for its data
 model, compatibility path, resource budget, and acceptance dataset.
 
-### v1.0.x: stability, upgrades, and platform trust
+### v2.0.x: stability, upgrades, and platform trust
 
 - Prioritize public-release defects in installation, first launch, upgrades, rollback,
   suspend/resume, process exit, and provider compatibility instead of adding major features.
-- The release workflow accepts strict stable v1.x tags and validates the version, main ancestry,
+- The release workflow accepts strict stable v2.x tags and validates the version, main ancestry,
   localized release notes, signatures, and assembled artifacts before publication.
 - Improve startup, scanning, search, playback, and task resource limits for large libraries while
   keeping diagnostics local and redacted by default.
@@ -278,10 +281,10 @@ model, compatibility path, resource budget, and acceptance dataset.
 - Patch releases retain database schema v6, archive format v1, and the published Provider/MCP
   contracts.
 
-Exit gate: patch builds complete installation, in-app upgrade, and documented rollback on all three
+Exit gate: patch builds complete installation, manual upgrade, and documented rollback on all three
 targets, with no known data corruption, undisclosed remote sending, or broken degradation path.
 
-### v1.1: optional hybrid semantic retrieval
+### v2.1: optional hybrid semantic retrieval
 
 - Ship an optional local embedding component with model, dimension, chunking, source revision, and
   index-version provenance. Embeddings and vector indexes remain deletable, rebuildable derivatives.
@@ -293,13 +296,13 @@ targets, with no known data corruption, undisclosed remote sending, or broken de
   result limits, and citation/revision validation remain authoritative.
 - Target no change to trusted user data or the archive format. If the implementation requires a
   stable-schema change, it must first provide the same snapshot, migration, and rollback evidence
-  required for v1.2.
+  required for v2.2.
 
 Exit gate: fixed bilingual evaluations meet predefined Recall@k, ranking, and citation-coverage
 improvements without regressing exact FTS queries; latency, disk, and memory budgets pass with
 10,000 audio items on every target; uninstalling embeddings returns losslessly to FTS.
 
-### v1.2: bookmarks, clips, and personal notes
+### v2.2: bookmarks, clips, and personal notes
 
 - Add bookmarks, clips, and personal notes bound to audio, time ranges, and optional transcript
   revisions/segments. Every record seeks to playback and displays source context.
@@ -317,7 +320,7 @@ Exit gate: create, edit, search, playback, export, archive import, and database 
 misbind notes; failed upgrades restore the old schema; legacy import and new-format round trips pass
 at realistic scale.
 
-### v1.3: Transcript Studio
+### v2.3: Transcript Studio
 
 - Add word timestamps, manual timeline edits, and realignment of affected ranges after accepted text
   correction.
@@ -332,7 +335,7 @@ Exit gate: fixed multilingual fixtures record alignment-boundary and speaker qua
 result is playable, editable, rejectable, and rebuildable; no stale word, speaker, or time anchor acts
 as current evidence after a revision change.
 
-### v1.4: continuous ingestion and evidence-backed outputs
+### v2.4: continuous ingestion and evidence-backed outputs
 
 - Folder watchers turn changes under trusted library roots into debounced, cancellable, recoverable
   incremental scans. Event storms, renames, moves, temporary disconnects, and platform differences
@@ -352,17 +355,17 @@ revalidated before export and seek to the current revision.
 
 ### Ordering and compatibility
 
-1. v1.1 delivers rebuildable derived data first, keeping retrieval experiments separate from the
+1. v2.1 delivers rebuildable derived data first, keeping retrieval experiments separate from the
    first user-data migration.
-2. v1.2 uses bookmarks and notes to validate stable migration, archive evolution, and rollback as a
+2. v2.2 uses bookmarks and notes to validate stable migration, archive evolution, and rollback as a
    template for later schema changes.
-3. v1.3 keeps alignment and speaker features optional because model size, hardware, and quality vary.
-4. v1.4 adds cross-platform file events and automatic runs only after retrieval, the knowledge layer,
+3. v2.3 keeps alignment and speaker features optional because model size, hardware, and quality vary.
+4. v2.4 adds cross-platform file events and automatic runs only after retrieval, the knowledge layer,
    and recovery semantics are stable.
-5. v1.x minor releases add compatible capabilities. A schema, archive, Provider/MCP, or local
+5. v2.x minor releases add compatible capabilities. A schema, archive, Provider/MCP, or local
    single-user trust-boundary break requires a compatible migration or a new-major proposal.
 
-## Boundaries retained throughout v1.x
+## Boundaries retained throughout v2.x
 
 - A general agent with internet, shell, arbitrary files, or arbitrary HTTP endpoints.
 - Multi-agent swarms, invisible delegation, or unauditable autonomous loops.
@@ -378,11 +381,11 @@ major version.
 
 ## Current priorities
 
-1. Maintain the v1.0.x patch rhythm, validate real upgrade/rollback paths, and exercise the
-   generalized v1.x release flow with signed candidates before later minor releases.
-2. Fix the v1.1 embedding candidate, hybrid ranking algorithm, three-platform size/resource budgets,
+1. Maintain the v2.0.x patch rhythm, validate real upgrade/rollback paths, and exercise the
+   generalized v2.x release flow with signed candidates before later minor releases.
+2. Fix the v2.1 embedding candidate, hybrid ranking algorithm, three-platform size/resource budgets,
    and bilingual retrieval gates without weakening FTS or offline operation.
-3. Write the v1.2 schema/archive ADR and migration rehearsal before implementing bookmark, clip, and
+3. Write the v2.2 schema/archive ADR and migration rehearsal before implementing bookmark, clip, and
    note UI.
 4. Continue retrieval, citation, correction, and tag evaluations and record compatibility, security,
    and resource regressions from public builds.

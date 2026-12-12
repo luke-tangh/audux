@@ -1,12 +1,13 @@
-# v1 稳定性与兼容性契约
+# v2 稳定性与兼容性契约
 
 [参考与稳定契约](README.md) · [中文文档首页](../README.md) · [English](../../en/reference/compatibility.md) · 简体中文
 
-本文定义 Audux `1.0.0` 的公开兼容边界。版本号遵循 SemVer：补丁版本只修复缺陷并保持
+本文定义 Audux Lite `2.0.0` 的公开兼容边界。版本号遵循 SemVer：补丁版本只修复缺陷并保持
 下述契约兼容；新增兼容能力使用次版本；破坏公开契约的变更只进入新的主版本。
 
 ## 支持平台
 
+旧桌面版和应用内更新已经停止支持，请[手动切换到 Lite](../user-guide/getting-started.md#从旧桌面版切换到-lite)。
 各平台分别构建 Lite ZIP 和可选的 Whisper ZIP。使用时需要本机浏览器。
 
 | 平台 | 目标 | ZIP 文件名后缀 |
@@ -20,11 +21,11 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 
 ## 数据与格式
 
-- `1.0.x` 使用数据库 schema v6。`0.9.0-beta.1` 已使用同一 schema，因此数据可由
-  `1.0.0` 原样打开；启动不会为了改版本号重写数据库。
+- Lite 2.0 可直接读取 `0.9.0-beta.1` 和 `1.0.0` 的 schema v6 资料库。
+  应用版本变化不会重写资料库记录。
 - 数据库必须有唯一且有效的 `app_schema` marker。较旧、较新、无 marker 或损坏的数据库
   会在任何建表或写入前被拒绝，原文件保持不变。
-- 可移植归档格式为 `audux-archive` v1，并绑定数据库 schema v6。v1.0 只导入当前格式，
+- 可移植归档格式为 `audux-archive` v1，并绑定数据库 schema v6。Lite 只导入当前格式，
   先 dry-run，再只向空资料库事务导入。
 - 保存视图查询、Agent 会话导出、恢复请求和 Whisper component manifest 当前均为格式
   v1；各入口继续严格校验版本。
@@ -76,6 +77,6 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 - 不提供云同步、多用户、移动端或通用联网/Shell Agent。
 - Audux 不修改、移动或删除原始音频文件；删除资料库记录不等于删除源文件。
 - 归档不包含原始音频，导入后需要在受信媒体库根目录中重新关联。
-- embedding 尚未作为必装组件；v1.0 的可重复检索质量基线是 SQLite FTS5。
+- embedding 尚未作为必装组件；Lite 的可重复检索质量基线是 SQLite FTS5。
 - ASR/LLM 质量取决于模型和硬件。没有证据的模型回答、Tag 或勘误不能绕过后端校验与用户
   审批成为正式内容。
