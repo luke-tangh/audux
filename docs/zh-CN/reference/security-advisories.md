@@ -12,7 +12,7 @@
 emSign ECC Root CA - G3 指纹的证书包。详见 [Python 安全建议](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)
 和 [certifi 公告](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)。
 
-质量检查包括 `uv audit --locked` 和在 `frontend/` 下执行的 `npm audit`。
+质量检查包括 `uv audit --locked --preview-features audit-command` 和在 `frontend/` 下执行的 `npm audit`。
 CodeQL 会在创建或更新 PR、向主要开发分支推送及每周定时任务中扫描 Python、JavaScript/TypeScript 和 GitHub Actions。
 
 ## 已结束的例外

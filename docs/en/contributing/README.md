@@ -9,4 +9,4 @@
 3. [v2 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
    providers, MCP, archives, and long-running gates.
 
-Read the repository’s `AGENTS.md` when present. Use temporary data for tests and keep user libraries and credentials out of build artifacts.
+Read the [repository guidelines](../../../AGENTS.md) and [PR instructions](../../../CONTRIBUTING.md). Use temporary data for tests and keep user libraries and credentials out of build artifacts.

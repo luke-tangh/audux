@@ -21,6 +21,7 @@ access to its data directory.
 ├── logs/
 ├── exports/
 ├── backups/
+├── archive-imports/
 ├── components/
 ├── models/
 └── local_api_token
@@ -55,8 +56,10 @@ paths and API tokens. Lite compares versions and matches platform archives local
 ## Stable schema policy
 
 Lite 2.0 shares schema v6 with `0.9.0-beta.1` and `1.0.0`, so no conversion is
-needed. Older, newer, unmarked, or corrupt databases are rejected before table creation or writes;
-the original file remains unchanged.
+needed. Startup can initialize an empty database. If user tables exist, Audux checks for a single valid
+`app_schema` marker at v6 before creating tables or writing. A missing, invalid or incompatible
+marker blocks startup. This version check cannot rule out other corruption. Snapshot validation
+also runs SQLite `PRAGMA quick_check`.
 
 A future stable schema change must ship an explicit forward migration, verified pre-update
 snapshot, failure rollback, and regression tests. Without a migration path, Audux continues to
@@ -72,13 +75,19 @@ snapshots. Restore preflight checks:
 - available disk space;
 - active tasks or pending-approval organization runs that would be interrupted.
 
-Submitting a restore first snapshots the current database. Lite records the request and asks
-for a manual restart. If the live schema is incompatible at restart, Lite stops and preserves
-both the database and the pending request. If the target fails to initialize after the switch,
-Audux automatically restores the safety snapshot.
+**Keep snapshots private.** Each is a full SQLite copy, including provider settings that may
+contain API keys, local paths, transcripts and conversation history. Do not attach one to a
+support request. For disaster recovery, stop Lite and MCP and separately protect the entire
+configured data directory and original media roots. Audio, caches and exports are outside SQLite.
 
-Snapshots do not contain original audio, model caches, or exports. A disaster-recovery backup must
-also cover all of `~/.audux/` and the original media directories.
+Select **Validate**, then **Restore**. Audux creates a safety snapshot and saves the request.
+You can cancel before restart. Choose **Quit Audux**, wait for shutdown and restart with the
+same data directory. Check the result under **Maintenance**. Closing a tab cannot apply a restore.
+
+At restart an incompatible live schema preserves the library and pending request. Audux refreshes
+the safety copy before switching so it includes changes since scheduling. If the target fails
+to initialize, Audux attempts rollback. After an interruption it resumes from the recorded phase.
+See [restore troubleshooting](troubleshooting.md#restore-was-interrupted) before changing files.
 
 In Lite, **Create pre-update snapshot** checks for active work, pending restores and available
 disk space before creating and verifying a database snapshot in `backups/`. You still need to
@@ -91,10 +100,21 @@ tags, playlists, saved views, transcript revisions, chapters, quality issues, an
 audit records. Import always starts with dry-run, accepts only the current schema, and writes
 transactionally only into an empty library. Imported audio is marked missing until safely relinked.
 
-Archives exclude audio files, credentials, the local API token, and absolute media-root paths.
-Diagnostic bundles use a field allowlist and contain only versions, platform data, allowlisted
-configuration, task summaries, and integrity results—not full transcripts, logs, credentials,
-tokens, or user absolute paths.
+Export and import both limit the ZIP to **64 MiB** and the combined expanded size of
+`manifest.json` and `data.json` to **64 MiB**. A small compressed file can exceed the second
+limit. On HTTP 413 (`archive.too_large`), use a private database snapshot for backup.
+
+The archive omits original audio, provider settings, the local token file and absolute media
+location fields. It retains filenames, relative paths, metadata, transcripts, Agent prompts,
+responses and audit data. Free text can contain paths or secrets. **An archive is private data.**
+Protect downloaded copies, `exports/archives/` and dry-run files under `archive-imports/`.
+
+On import, in-progress transcription and analysis flags reflect available results. Interrupted
+Agent and organization runs become failed and pending operation approvals are canceled.
+Follow the [migration steps](workflows.md#move-a-library-using-a-portable-archive) to relink audio.
+
+Diagnostics use an allowlist of version, platform, selected settings, task counts and integrity
+results. They omit logs, transcripts and credential fields. Inspect the bundle before sharing it.
 
 ## Local API
 

@@ -6,6 +6,11 @@ Audux is a local-first browser application for building a private audio knowledg
 local audio scanning, playback and organization, transcripts, full-text search, and controlled AI
 workflows into one library without modifying the original audio files.
 
+**Version note** — This checkout describes the Lite **2.0.0 release candidate**.
+Check the tag on [GitHub Releases](https://github.com/luke-tangh/audux/releases).
+The public v1.0.0 ZIPs also use `audux-lite-` names and lack v2 options such as
+`--stop` and `--mcp`. Until a v2 tag is published, [run the candidate from source](#quick-start-for-development).
+
 ## Highlights
 
 - **Local library:** scan MP3, M4A, FLAC, WAV, and OGG files; read metadata and cover art; perform
@@ -28,7 +33,7 @@ See the [product roadmap](docs/en/project/roadmap.md),
 
 ## Run Audux Lite
 
-Download the `audux-lite-<target>.zip` for your platform and verify it against `SHA256SUMS`.
+From a v2 release, download the `audux-lite-<target>.zip` for your platform and verify it against `SHA256SUMS`.
 Extract the archive and run `./audux-lite` or `.\audux-lite.exe` in PowerShell. The local service
 opens your browser. Use **Quit Audux** in the sidebar to stop it. See the
 [getting started guide](docs/en/user-guide/getting-started.md) for setup and manual updates.
@@ -77,6 +82,7 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
 | --- | --- |
 | [English documentation](docs/en/README.md) | Task-oriented documentation index |
 | [Getting started](docs/en/user-guide/getting-started.md) | Distribution modes, first launch, and basic workflow |
+| [Review and migrate a library](docs/en/user-guide/workflows.md) | Transcript edits, Agent approval, organization, and archive import |
 | [AI, ASR, and MCP configuration](docs/en/user-guide/configuration.md) | Whisper, external ASR, LLMs, long-audio chunking, and MCP |
 | [Data, backup, and security](docs/en/user-guide/data-and-security.md) | Data locations, backup and restore, archives, API, and privacy |
 | [v2 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
@@ -85,6 +91,8 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
 | [Troubleshooting](docs/en/user-guide/troubleshooting.md) | Tokens, backend startup, providers, indexes, and task recovery |
 | [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v2 boundaries, and candidate enhancements |
 | [v2 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |
+
+[Contributing](CONTRIBUTING.md) · [Repository guidelines](AGENTS.md) · [Report a vulnerability privately](SECURITY.md)
 
 ## Repository layout
 

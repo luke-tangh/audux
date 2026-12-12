@@ -23,10 +23,11 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 
 - Lite 2.0 可直接读取 `0.9.0-beta.1` 和 `1.0.0` 的 schema v6 资料库。
   应用版本变化不会重写资料库记录。
-- 数据库必须有唯一且有效的 `app_schema` marker。较旧、较新、无 marker 或损坏的数据库
-  会在任何建表或写入前被拒绝，原文件保持不变。
+- 空库可以初始化。存在用户表时，启动会在建表或写入前检查唯一有效的 `app_schema` 标记，
+  缺失、无效或版本与 v6 不符时会拒绝启动。版本检查无法排除其他数据损坏。
+  快照校验还会运行 SQLite `PRAGMA quick_check`。
 - 可移植归档格式为 `audux-archive` v1，并绑定数据库 schema v6。Lite 只导入当前格式，
-  先 dry-run，再只向空资料库事务导入。
+  先 dry-run，再只向空资料库事务导入。导入导出时 ZIP 和解压后的 JSON 总量各限 64 MiB。
 - 保存视图查询、Agent 会话导出、恢复请求和 Whisper component manifest 当前均为格式
   v1；各入口继续严格校验版本。
 
@@ -53,23 +54,24 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 - 未安装 Whisper companion 或 ASR 不可用时，只禁用对应本地转写任务。
 - LLM 不可用或不支持 tool calling 时，Agent 运行会失败或降级为普通生成，不影响播放、
   手工 metadata/Tag/Playlist、Transcript 浏览、FTS 搜索、备份和导出。
-- embedding 未配置或不可用时，检索明确报告 `fts` 与 fallback reason，并继续使用 FTS5。
+- 分段检索使用 SQLite FTS5。只有显式请求 `hybrid` 时才返回
+  `fallback_reason=embedding_not_configured`，`auto` 和 `fts` 的该字段为 `null`。
 - 远程 Provider 默认关闭；非回环 endpoint 只有在用户明确允许后才会收到数据。
 
 ## 弃用、备份与回滚
 
 公开契约的弃用会写入发布说明和本页，不以静默字段删除完成。任何会改变 schema 的稳定更新
-必须先创建并验证 `pre_update` 快照；活动任务或快照失败会阻止安装。
+必须先创建并验证 `pre_update` 快照；若活动任务或其他错误导致快照无法完成，请推迟手动更新。
 
 回滚步骤：
 
-1. 正常退出 Audux，并保留整个 `~/.audux/` 与原始媒体目录的副本。
+1. 正常退出 Audux，并保留实际数据目录（默认 `~/.audux/`）与原始媒体目录的副本。
 2. 安装目标旧版本，但不要先用它打开较新 schema 的数据库。
 3. 使用目标版本兼容的 `pre_update`/手动快照恢复数据库；若 schema 未改变，可直接使用
    原数据库。
 4. 启动后执行资料库健康检查和 FTS 重建，并抽查 Transcript revision、Tag 与 Playlist。
 
-数据库快照不包含原始音频、模型缓存或普通导出文件。browser-lite 不自替换可执行文件，
+快照可能含 API 密钥，请妥善保管。原始音频、模型缓存和导出文件需另行备份。browser-lite 不自替换可执行文件，
 回滚时需手工替换为目标版本。
 
 ## 已知限制
@@ -77,6 +79,6 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 - 不提供云同步、多用户、移动端或通用联网/Shell Agent。
 - Audux 不修改、移动或删除原始音频文件；删除资料库记录不等于删除源文件。
 - 归档不包含原始音频，导入后需要在受信媒体库根目录中重新关联。
-- embedding 尚未作为必装组件；Lite 的可重复检索质量基线是 SQLite FTS5。
+- Lite 2.0 仅提供 FTS5，可选 embedding 是 v2.1 的计划。
 - ASR/LLM 质量取决于模型和硬件。没有证据的模型回答、Tag 或勘误不能绕过后端校验与用户
   审批成为正式内容。

@@ -85,12 +85,24 @@ library health center and use safe relinking instead of editing database paths d
 
 ## A task remains running
 
-On normal startup, the backend recovers persisted task state: interrupted `running` tasks become
-failed, `cancel_requested` becomes canceled, and executing organization-run stages become
-interrupted. Inspect the activity center and retry explicitly.
+At startup an interrupted AI/ASR attempt becomes `done` if its recorded output identifies
+the completed current transcript revision or contains the analysis description. Older results
+alone do not count. Otherwise `running` becomes `failed` and `cancel_requested` becomes
+`canceled`. Executing organization stages become interrupted. Check results in the activity
+center before retrying to avoid duplicate provider work.
 
 If recovery does not occur, check for a second backend process or a database held by another
 instance. Shut down the extra instance normally; do not delete the database, WAL, or task records.
+
+## Restore was interrupted
+
+Preserve the entire data directory, including `backups/`, `pending-database-restore.json` and
+SQLite sidecar files. Restart the same compatible build with the same data directory. Audux
+uses the saved phase (`prepared`, `switched` or `rollback`) to resume safely. Check Maintenance.
+A `failed` preflight left the original library in place. A `rolled_back` result means the safety
+copy was restored. If you see `rollback_failed` or startup cannot resume safely, stop the
+service, keep both copies and review permissions, available space and local logs before retrying.
+Never manually delete the pending request or overwrite the safety snapshot.
 
 ## The uv cache is read-only
 

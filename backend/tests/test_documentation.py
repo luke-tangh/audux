@@ -12,7 +12,42 @@ MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
 def _project_markdown_files() -> list[Path]:
-    return [REPOSITORY_ROOT / "README.md", *sorted(DOCS_ROOT.rglob("*.md"))]
+    return [
+        *sorted(REPOSITORY_ROOT.glob("*.md")),
+        *sorted(DOCS_ROOT.rglob("*.md")),
+        *sorted((REPOSITORY_ROOT / ".github").glob("*.md")),
+        *sorted((REPOSITORY_ROOT / "backend/evals").rglob("*.md")),
+        REPOSITORY_ROOT / "backend/app/assets/README.md",
+        REPOSITORY_ROOT / "frontend/tests/visual/README.md",
+    ]
+
+
+def _local_link(document: Path, target: str) -> tuple[Path, str] | None:
+    # Release notes also render on GitHub Releases, so their links may be absolute.
+    prefix = "https://github.com/luke-tangh/audux/blob/main/"
+    link = urlsplit(target.strip().strip("<>"))
+    if target.startswith(prefix):
+        path = REPOSITORY_ROOT / unquote(link.path.split("/blob/main/", 1)[1])
+    elif link.scheme or link.netloc:
+        return None
+    else:
+        path = document.parent / unquote(link.path) if link.path else document
+    return path.resolve(), unquote(link.fragment)
+
+
+def _heading_ids(document: Path) -> set[str]:
+    text = document.read_text(encoding="utf-8")
+    headings = re.findall(r"(?m)^#{1,6} +(.+)$", text)
+    anchors: set[str] = set()
+    for heading in headings:
+        base = re.sub(r"[^\w -]", "", heading.strip().lower()).replace(" ", "-")
+        slug = base
+        n = 0
+        while slug in anchors:
+            n += 1
+            slug = f"{base}-{n}"
+        anchors.add(slug)
+    return anchors
 
 
 def test_localized_documentation_has_matching_reader_oriented_sections() -> None:
@@ -34,12 +69,8 @@ def test_localized_documentation_has_matching_reader_oriented_sections() -> None
         for section in expected_sections:
             assert (localized_root / section / "README.md").is_file()
 
-    english_files = {
-        path.relative_to(EN_ROOT) for path in EN_ROOT.rglob("*.md")
-    }
-    chinese_files = {
-        path.relative_to(ZH_CN_ROOT) for path in ZH_CN_ROOT.rglob("*.md")
-    }
+    english_files = {path.relative_to(EN_ROOT) for path in EN_ROOT.rglob("*.md")}
+    chinese_files = {path.relative_to(ZH_CN_ROOT) for path in ZH_CN_ROOT.rglob("*.md")}
     assert english_files == chinese_files
 
 
@@ -68,14 +99,20 @@ def test_localized_pages_link_to_their_index_and_counterpart() -> None:
         assert documents
         for document in documents:
             text = document.read_text(encoding="utf-8")
-            if locale == "en":
-                assert "[简体中文]" in text
-                if document.name != "README.md":
-                    assert "[English documentation home]" in text
-            else:
-                assert "[English]" in text
-                if document.name != "README.md":
-                    assert "[中文文档首页]" in text
+            other = ZH_CN_ROOT if locale == "en" else EN_ROOT
+            label = "简体中文" if locale == "en" else "English"
+            target = other / document.relative_to(localized_root)
+            links = {
+                caption: _local_link(document, href)
+                for caption, href in re.findall(r"\[([^\]]+)\]\(([^)]+)\)", text)
+            }
+            assert links.get(label) == (target, ""), document
+            if document.name != "README.md":
+                home = (
+                    "English documentation home" if locale == "en" else "中文文档首页"
+                )
+                assert links.get(home) == (localized_root / "README.md", ""), document
+                assert (document.parent / "README.md", "") in links.values(), document
 
 
 def test_project_markdown_relative_links_resolve() -> None:
@@ -84,11 +121,15 @@ def test_project_markdown_relative_links_resolve() -> None:
     for document in _project_markdown_files():
         for raw_target in MARKDOWN_LINK.findall(document.read_text(encoding="utf-8")):
             target = raw_target.strip().strip("<>")
-            parsed = urlsplit(target)
-            if parsed.scheme or not parsed.path:
+            destination = _local_link(document, target)
+            if destination is None:
                 continue
-            resolved = (document.parent / unquote(parsed.path)).resolve()
-            if not resolved.exists():
+            resolved, fragment = destination
+            if not resolved.exists() or (
+                fragment
+                and resolved.suffix == ".md"
+                and fragment not in _heading_ids(resolved)
+            ):
                 broken_links.append(
                     f"{document.relative_to(REPOSITORY_ROOT)} -> {target}"
                 )

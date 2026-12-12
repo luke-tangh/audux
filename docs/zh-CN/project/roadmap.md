@@ -30,7 +30,7 @@ v0.5 的核心工作流基线、v0.6 的可信内容基础，以及 v0.7 的统�
 ```text
 用户问题 / 当前音频 / Playlist / 保存视图 / 显式选择集
   -> 后端强制解析检索范围
-  -> metadata + FTS + 可选 embedding 召回
+  -> metadata + FTS（可选 embedding 为 v2.1 计划）
   -> 返回带 audio / Transcript revision / segment / 时间戳的证据
   -> Agent 组织答案
   -> 后端验证引用仍存在且属于当前范围
@@ -54,7 +54,7 @@ v0.5 的核心工作流基线、v0.6 的可信内容基础，以及 v0.7 的统�
   -> 形成新的已接受 Transcript revision
   -> Agent 基于已接受 revision 生成 Tag / 描述 / 章节建议
   -> 用户确认写入
-  -> 重建 FTS / embedding / 章节等衍生数据
+  -> 重建 FTS / 章节等衍生数据（embedding 为后续计划）
   -> 再次验证并关闭或保留待处理 issue
 ```
 
@@ -235,16 +235,16 @@ v0.6–v0.8 默认不依赖 LangGraph、Pydantic AI、Temporal 等运行时。�
 - Provider 不支持 tool calling 时不会进入 Agent 执行路径。
 - 完成真实规模“创建快照—修改 revision—恢复—校验”的人工演练。
 
-## v0.7：有据检索与只读 Agent（已完成）
+## v0.7：有据检索与只读 Agent（FTS 和只读 Agent 已完成）
 
 ### A1.1：统一的 Segment 检索服务
 
 - 建立 Segment 级 FTS 索引，保留标题、作者、描述、Tag 和 Transcript 的字段来源。
 - 搜索结果统一返回 scope、audio、revision、Segment、时间戳、命中字段、上下文和分数。
 - 资料库搜索、Agent、保存视图、Playlist 和未来 MCP 共用同一范围解析器与检索服务。
-- embedding 尚未安装、索引未完成或损坏时自动退回 FTS，并显示当前检索模式。
+- Lite 2.0 使用 FTS5，显式请求 `hybrid` 时返回 `embedding_not_configured`。
 
-### A1.2：可选混合检索
+### A1.2：可选混合检索（原计划，移至 v2.1）
 
 - 先建立纯 FTS 质量基线，再决定本地 embedding 的模型、安装体积和存储方案。
 - 混合精确关键词、metadata 过滤、向量相似度和可解释的融合排序；精确标题与 Tag 命中
@@ -365,7 +365,7 @@ v0.6–v0.8 默认不依赖 LangGraph、Pydantic AI、Temporal 等运行时。�
 ### A3.3：归档、诊断与可移植性
 
 - 定义带版本 manifest 的归档，覆盖 metadata、正式 Tag、Playlist、Transcript revisions、
-  chapters、保存视图、质量 issue 和必要 Agent 审计；凭据和本地 API token 永不导出。
+  chapters、保存视图、质量 issue 和必要 Agent 审计；排除凭据设置与本地 Token 文件，用户文本仍需保密。
 - 会话导出只包含可见消息、引用、工具调用和审批结果，不包含隐藏推理或敏感工具输出。
 - 导入先 dry-run，报告 schema、缺失音频、revision/ID 冲突和合并策略，再事务化执行。
 - 诊断包只收集脱敏配置、版本、任务/Agent 状态摘要和完整性结果，不包含完整 Transcript、
@@ -385,7 +385,7 @@ v0.6–v0.8 默认不依赖 LangGraph、Pydantic AI、Temporal 等运行时。�
 
 - 低风险 execute 工具没有绕过审批、扩大范围或部分写入的已知路径。
 - MCP 只读工具与应用内同范围查询返回一致结果，并通过真实 stdio seam 的 smoke test。
-- 当前格式归档可以 dry-run、导出和全量导入；导出物与诊断包不含凭据和禁止字段。
+- 当前格式归档可以 dry-run、导出和全量导入；归档和诊断包排除凭据配置字段，归档保留用户文本。
 - 三平台完成至少一轮真实规模的持续运行、任务取消、Agent 恢复和应用退出验证。
 
 ## v1.0：稳定的 Agent-native 本地音频知识库（已发布）

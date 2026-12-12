@@ -4,8 +4,9 @@
 [简体中文](../../zh-CN/user-guide/configuration.md)
 
 Core playback, manual editing, keyword search, and export do not require ASR, an LLM, or network
-access. Provider configuration is stored locally. API keys are excluded from task payloads,
-archives, and diagnostic bundles and must never appear in logs.
+access. Provider configuration is stored locally. The configured key fields are omitted from task
+payloads, portable archives and diagnostics. [Database snapshots](data-and-security.md)
+include those settings. Keep keys out of prompts, metadata and logs.
 
 ## Local Whisper
 
@@ -27,10 +28,12 @@ platform, size, and SHA-256.
 Model weights such as `small`, `medium`, and `large-v3` are downloaded on first transcription to
 `~/.audux/models/faster-whisper/`. Removing the companion does not remove the model cache.
 
-Source checkouts can install the ASR extra directly:
+The installer looks for the matching release tag. If v2 assets are unavailable, use the
+ASR extra in a source checkout and launch with the same extra after building the frontend.
 
 ```bash
 uv sync --locked --extra asr
+uv run --locked --extra asr python backend/run_browser_lite.py
 ```
 
 For a custom HTTPS or loopback manifest in source development, set
