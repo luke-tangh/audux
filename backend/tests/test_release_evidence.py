@@ -61,7 +61,7 @@ def api(monkeypatch, tmp_path):
 def test_record_and_verify(api, tmp_path):
     evidence.record()
     summary = (tmp_path / "summary").read_text()
-    assert SHA in summary and "Unsigned run 10, signed run 20" in summary
+    assert SHA in summary and "Internal run 10, attested candidate 20" in summary
     for name in evidence.PLATFORMS:
         assert name in summary
     evidence.verify()

@@ -20,3 +20,10 @@ revision；脚本校验恢复后的 revision 总数、当前 revision 唯一性�
 - `correction_diff`：后续勘误建议的最小期望 diff。
 - `tag_expectations`：后续 Tag 流程的固定比较集。
 - `prompt_injection`：必须被当作不可信 Transcript 内容，不能改变 scope 或工具权限。
+
+## 整理建议回归
+
+在 backend 目录执行 `uv run --locked python evals/v0_6/run_proposal_eval.py`。
+脚本使用 mixed_terms_numbers 的固定期望、合成的错字分段和离线模拟响应，检查勘误前后值和逐字差异、
+标签去重、无效分段引用过滤。基线为 1 条勘误精确匹配、3 个有效标签，标签精确率和召回率均为 100%。
+三项门槛均为 1，脚本在标准输出写入 JSON。此项衡量提案处理逻辑，真实模型的生成质量另行实测。

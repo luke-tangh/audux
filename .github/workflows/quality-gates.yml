@@ -32,7 +32,7 @@ jobs:
       - name: Run backend lint and targeted type checks
         run: |
           uv run --locked --group test ruff check app tests *.py
-          uv run --locked --group test mypy app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
+          uv run --locked --group test mypy app/worker_supervisor.py app/task_runtime.py app/provider_runtime.py app/db.py app/modules
       - name: Verify frontend API contracts
         run: uv run --locked python generate_api_types.py --check
       - name: Test repository scripts
@@ -49,6 +49,7 @@ jobs:
       - name: Enforce critical orchestration coverage
         run: |
           uv run --locked --group test coverage report --include='app/task_handlers.py' --fail-under=70
+          uv run --locked --group test coverage report --include='app/provider_runtime.py' --fail-under=70
           uv run --locked --group test coverage report --include='app/task_heartbeat.py' --fail-under=60
           uv run --locked --group test coverage report --include='app/tasks.py' --fail-under=60
           uv run --locked --group test coverage report --include='app/agent_tasks.py' --fail-under=65
@@ -56,6 +57,7 @@ jobs:
           uv run --locked --group test coverage report --include='app/worker_supervisor.py' --fail-under=90
       - name: Run privacy-free retrieval evaluation
         run: |
+          uv run --locked python evals/v0_6/run_proposal_eval.py
           uv run --locked python evals/v0_7/run_retrieval_eval.py
           uv run --locked python evals/v0_7/scale_drill.py
 

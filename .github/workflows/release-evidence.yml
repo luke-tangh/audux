@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       signed_run:
-        description: Signed manual build run ID on this main commit
+        description: Attested candidate run ID on this main commit
         required: true
         type: string
       linux:

@@ -8,12 +8,12 @@ import SettingsPanel from "./SettingsPanel";
 
 const apiMocks = vi.hoisted(() => ({
   health: vi.fn(),
+  testAsr: vi.fn(),
   listLibraryRoots: vi.fn(),
   listSettings: vi.fn(),
   listScanTasks: vi.fn(),
   listTags: vi.fn(),
   listPlaylists: vi.fn(),
-  getWhisperComponentStatus: vi.fn(),
   getExternalAsrPreprocessingStatus: vi.fn(),
   listDatabaseBackups: vi.fn(),
   getDatabaseRestoreStatus: vi.fn(),
@@ -25,7 +25,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../api", () => ({
   api: apiMocks,
-  asrEndpointPrivacyWarning: () => null,
+  asrEndpointPrivacyWarning: (url: string) => url.includes(".example.test") ? "remote" : null,
   endpointPrivacyWarning: () => null
 }));
 
@@ -79,11 +79,6 @@ describe("settings auto-save", () => {
     apiMocks.listScanTasks.mockResolvedValue([]);
     apiMocks.listTags.mockResolvedValue([]);
     apiMocks.listPlaylists.mockResolvedValue([]);
-    apiMocks.getWhisperComponentStatus.mockResolvedValue({
-      available: true,
-      source: "development",
-      status: "installed"
-    });
     apiMocks.getExternalAsrPreprocessingStatus.mockResolvedValue({
       available: true,
       ffmpeg_available: true,
@@ -98,6 +93,48 @@ describe("settings auto-save", () => {
     apiMocks.getLibraryHealth.mockResolvedValue(null);
     apiMocks.listLibraryHealthTasks.mockResolvedValue([]);
     apiMocks.setSettingsSection.mockResolvedValue([]);
+  });
+
+  it("keeps old local installations inactive until the user selects a service", async () => {
+    apiMocks.listSettings.mockResolvedValue([
+      { key: "asr.provider", value: "faster_whisper" },
+      { key: "asr.external.endpoint", value: "https://old.example.test/v1" },
+      { key: "asr.external.allow_remote_endpoint", value: "true" }
+    ]);
+    renderPanel();
+    await waitFor(() => expect(apiMocks.listSettings).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "ASR" }));
+    expect(await screen.findByPlaceholderText("http://127.0.0.1:8000/v1")).toHaveValue("");
+    expect(screen.getByRole("button", { name: /合成音|synthetic tone/ })).toBeDisabled();
+    expect(apiMocks.testAsr).not.toHaveBeenCalled();
+    expect(apiMocks.setSettingsSection).not.toHaveBeenCalled();
+  });
+
+  it("probes only on request and revokes consent when changing ASR addresses", async () => {
+    apiMocks.listSettings.mockResolvedValue([
+      { key: "asr.provider", value: "external" },
+      { key: "asr.external.endpoint", value: "https://old.example.test/v1" },
+      { key: "asr.external.model_name", value: "offline" },
+      { key: "asr.external.allow_remote_endpoint", value: "true" }
+    ]);
+    apiMocks.testAsr.mockResolvedValue({ has_segments: false });
+    renderPanel();
+    await waitFor(() => expect(apiMocks.listSettings).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "ASR" }));
+    const endpoint = await screen.findByDisplayValue("https://old.example.test/v1");
+    const probe = screen.getByRole("button", { name: /合成音|synthetic tone/ });
+    expect(apiMocks.testAsr).not.toHaveBeenCalled();
+    fireEvent.click(probe);
+    expect(await screen.findByText(/未返回有效分段|No timed segments/)).toBeInTheDocument();
+    fireEvent.change(endpoint, { target: { value: "https://new.example.test/v1" } });
+    expect(probe).toBeDisabled();
+    expect(screen.queryByText(/未返回有效分段|No timed segments/)).not.toBeInTheDocument();
+    await waitFor(() => expect(apiMocks.setSettingsSection).toHaveBeenCalledWith("asr", expect.objectContaining({
+      "asr.provider": "disabled",
+      "asr.external.allow_remote_endpoint": "false",
+      "asr.external.api_key": ""
+    })), { timeout: 2000 });
+    expect(apiMocks.testAsr).toHaveBeenCalledTimes(1);
   });
 
   it("automatically saves a changed section as one grouped request", async () => {

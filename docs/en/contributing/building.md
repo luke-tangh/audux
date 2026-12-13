@@ -6,7 +6,7 @@
 ## browser-lite
 
 Build on the target operating system. Lite bundles the React UI, Python service, Silero VAD
-model and ONNX Runtime CPU. Local Whisper transcription uses a separate optional download.
+model and ONNX Runtime CPU. Transcription uses a separately managed compatible API.
 Run these commands from the repository root.
 
 ```bash
@@ -51,62 +51,25 @@ Each instance allows one dialog at a time. Closing the page or waiting three min
 
 Lite queries GitHub Releases when the user selects **Check for updates**. Follow the
 [manual update steps](../user-guide/getting-started.md#update-lite-manually).
-Whisper uses the same optional companion installer.
-
-## Whisper companion
-
-Build the optional companion for the current platform separately:
-
-```bash
-uv sync --locked --extra asr --group build
-uv run --locked --extra asr --group build python backend/build_whisper_companion.py
-```
-
-Outputs under `backend/dist/whisper-components/` include a platform ZIP and descriptor. The build
-workflow aggregates them into `whisper-components.json`. The default download URL targets the
-GitHub Release matching the application version; development mirrors may use
-`AUDUX_WHISPER_MANIFEST_URL` with HTTPS.
-
-The client accepts `whisper-components.json` and its same-path `.sig` only after embedded Ed25519
-public-key validation, then checks the ZIP and executable sizes and SHA-256 values.
-
-Reuse the existing signing key. Only for first provisioning, use a secure machine and a
-new private directory outside the checkout. The following POSIX commands create a unique directory.
-
-```bash
-umask 077
-key_dir="$(mktemp -d "$HOME/.audux-signing.XXXXXXXX")" &&
-openssl genpkey -algorithm Ed25519 -out "$key_dir/audux-whisper-manifest-private.pem" &&
-openssl pkey -in "$key_dir/audux-whisper-manifest-private.pem" -pubout \
-  -out "$key_dir/audux-whisper-manifest-public.pem"
-```
-
-Store the complete PEM files separately in the `release` environment as
-`AUDUX_WHISPER_MANIFEST_PRIVATE_KEY` and `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`.
-Keep the private key in secure storage. Never put it in a checkout, log, PR or artifact.
-Ignore patterns and the CI index scan are secondary safeguards. Give verifiers a trusted public
-key separately from the candidate. Only signing needs the private key. Lite embeds the public
-key. Rotation requires a compatibility release trusting both keys before removing the old one.
-
 ## Release workflow
 
 The `Internal Builds and Lite Release` workflow runs quality gates and builds Linux x64,
 Windows x64 and macOS Apple Silicon packages on their respective runners. Each ZIP contains
 one executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Lite includes Python and npm notices.
-The optional companion includes Python notices.
 
 1. Unsigned topic builds are for development. After Squash, run the workflow twice on the
    **same main SHA**, first with `signed_preflight=false` (`internal-build`), then with
-   `signed_preflight=true` (`release`). Both stop before publication. Signed builds require
-   both release notes and keys. They sign the Whisper manifest, assemble and attest nine files,
-   verify the signature and provenance, and retain the candidate for 14 days.
+   `signed_preflight=true` (`release`). This existing input selects a candidate with GitHub
+   provenance attestations. It requires both release notes, assembles the three ZIPs plus
+   `SHA256SUMS`, and verifies all four files. Both runs stop before publication. Keep the
+   candidate for 14 days.
 2. Follow the [release checklist](release-checklist.md) and run **Record Lite release evidence**
    on that same `main` commit with both run IDs and the three sets of measurements.
 3. The tag ruleset restricts creation, updates and deletion of `v1.*.*` and `v2.*.*` to the
    designated bypass account. The `release` environment permits only `main` and `v2.*.*` and
    has no required reviewer. Only stable v2 tags matching `VERSION` on the history of `main`
-   can publish. The workflow checks the recorded evidence before signing and compares the
+   can publish. The workflow checks the recorded evidence before building the candidate and compares the
    downloaded draft with the verified checksums before publication.
 
-Ed25519 covers the Whisper manifest. Lite users verify their ZIP with `SHA256SUMS` and replace
+Lite users verify their ZIP with `SHA256SUMS` and replace
 the executable manually. Windows and macOS may display a publisher warning.

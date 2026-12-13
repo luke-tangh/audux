@@ -2,15 +2,16 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import Session, select
 
+from .db import id_values
 from .providers import LLMCapabilities
 from .models import AudioItem, AudioTag, Playlist, PlaylistItem, Tag, Transcript
 from .schemas import AgentScope, AudioUpdate, SavedViewQuery
 from .services.errors import ServiceError
-from .services.retrieval_service import search_segments
-from .services.retrieval_service import resolve_scope
+from .services.audio_query import has_current_transcript
+from .services.retrieval_service import ResolvedScope, resolve_scope, search_resolved_segments
 from .services.transcript_service import get_transcript
 
 
@@ -39,6 +40,7 @@ class ToolContext:
     allowed_audio_ids: frozenset[int]
     session_id: str
     permission: ToolPermission = "read"
+    scope: AgentScope | None = None
 
     def require_audio(self, audio_id: int) -> None:
         if audio_id not in self.allowed_audio_ids:
@@ -223,16 +225,13 @@ def _list_transcript_issues(context: ToolContext, payload: BaseModel) -> dict[st
 
 def _search_scope(context: ToolContext, payload: BaseModel) -> dict[str, Any]:
     args = SearchScopeArgs.model_validate(payload)
-    result = search_segments(
-        context.session,
-        args.query,
-        AgentScope.model_construct(
-            kind="selection",
-            audio_ids=sorted(context.allowed_audio_ids),
-        ),
-        limit=args.limit,
-        mode="auto",
+    # Only the server's frozen IDs authorize retrieval. A compact scope is
+    # descriptive and must never be resolved again while a run is in progress.
+    scope = context.scope or AgentScope.model_construct(
+        kind="selection", audio_ids=sorted(context.allowed_audio_ids),
     )
+    resolved = ResolvedScope(scope, context.allowed_audio_ids, f"已选 {len(context.allowed_audio_ids)} 条音频")
+    result = search_resolved_segments(context.session, args.query.strip(), resolved, limit=args.limit)
     remaining = 24000
     bounded_items = []
     for row in result["items"]:
@@ -290,7 +289,7 @@ def _list_scope_tags(context: ToolContext, payload: BaseModel) -> dict[str, Any]
     rows = context.session.exec(
         select(Tag.id, Tag.name, func.count(AudioTag.audio_id))
         .join(AudioTag, AudioTag.tag_id == Tag.id)
-        .where(AudioTag.audio_id.in_(context.allowed_audio_ids))
+        .where(AudioTag.audio_id.in_(id_values(context.allowed_audio_ids)))
         .group_by(Tag.id, Tag.name)
         .order_by(func.count(AudioTag.audio_id).desc(), Tag.name)
     ).all()
@@ -307,13 +306,15 @@ def _scope_statistics(context: ToolContext, payload: BaseModel) -> dict[str, Any
     EmptyArgs.model_validate(payload)
     if not context.allowed_audio_ids:
         return {"audio_count": 0, "duration_seconds": 0, "transcribed_count": 0}
-    rows = context.session.exec(
-        select(AudioItem).where(AudioItem.id.in_(context.allowed_audio_ids))
-    ).all()
+    count, duration, transcribed = context.session.exec(
+        select(func.count(AudioItem.id), func.sum(AudioItem.duration_seconds),
+               func.sum(case((has_current_transcript(), 1), else_=0)))
+        .where(AudioItem.id.in_(id_values(context.allowed_audio_ids)))
+    ).one()
     return {
-        "audio_count": len(rows),
-        "duration_seconds": sum(row.duration_seconds or 0 for row in rows),
-        "transcribed_count": sum(row.transcript_status == "done" for row in rows),
+        "audio_count": count,
+        "duration_seconds": duration or 0,
+        "transcribed_count": transcribed or 0,
     }
 
 
@@ -323,7 +324,7 @@ def _list_audio(context: ToolContext, payload: BaseModel) -> dict[str, Any]:
         return {"items": []}
     rows = context.session.exec(
         select(AudioItem)
-        .where(AudioItem.id.in_(context.allowed_audio_ids))
+        .where(AudioItem.id.in_(id_values(context.allowed_audio_ids)))
         .order_by(AudioItem.id)
         .limit(args.limit)
     ).all()
@@ -394,7 +395,7 @@ def _get_playlist(context: ToolContext, payload: BaseModel) -> dict[str, Any]:
     rows = context.session.exec(
         select(PlaylistItem)
         .where(PlaylistItem.playlist_id == args.playlist_id)
-        .where(PlaylistItem.audio_id.in_(context.allowed_audio_ids))
+        .where(PlaylistItem.audio_id.in_(id_values(context.allowed_audio_ids)))
         .order_by(PlaylistItem.order_index)
         .limit(args.limit)
     ).all()

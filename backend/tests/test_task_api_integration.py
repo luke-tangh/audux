@@ -7,9 +7,7 @@ from sqlmodel import Session, select
 from tests.api_test_support import ApiIntegrationTest
 from app import tasks
 from app.models import AITask, AudioItem, Transcript
-from app.modules.transcript import admission
 from app.services import external_asr_service
-from app.services import whisper_component_service
 
 
 class TestTaskApiLifecycle(ApiIntegrationTest):
@@ -235,7 +233,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         async def record(**kwargs):
             called.append(True)
 
-        monkeypatch.setattr("app.task_handlers.transcribe_external_audio", record)
+        monkeypatch.setattr("app.provider_runtime.transcribe_external_audio", record)
         asyncio.run(tasks._worker_iteration())
         assert not called
         with Session(self.engine) as session:
@@ -265,65 +263,33 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         assert "主要语言" in automatic_prompt
         assert '"language": "ISO 639-1 code"' in english_prompt
 
-    def test_local_transcribe_requires_optional_whisper_component(self, monkeypatch):
-        monkeypatch.setattr(
-            admission,
-            "is_whisper_companion_available",
-            lambda: False,
-        )
+    def test_asr_unconfigured_and_no_installer(self):
+        headers = self.auth_headers(include_client=True)
+        self.add_setting("asr.provider", "faster_whisper")
+        self.add_setting("asr.external.endpoint", "http://127.0.0.1:8000/v1")
+        self.add_setting("asr.external.model_name", "unused")
+        assert self.client.post(f"/audio-items/{self.audio.id}/transcribe", headers=headers).status_code == 400
+        assert self.client.post("/asr/whisper-component/install", headers=headers).status_code == 404
 
-        response = self.client.post(
-            f"/audio-items/{self.audio.id}/transcribe",
-            headers=self.auth_headers(include_client=True),
-        )
-
-        assert response.status_code == 409
-        assert response.json()["detail"]["code"] == "asr.component_missing"
-
-    def test_whisper_component_api_is_protected_and_starts_install(self, monkeypatch):
-        status = {
-            "status": "not_installed",
-            "available": False,
-            "source": None,
-            "app_version": "0.5.0-beta.1",
-            "target": "test-target",
-            "downloaded_bytes": 0,
-            "total_bytes": None,
-            "error_message": None,
-        }
-        monkeypatch.setattr(
-            whisper_component_service,
-            "get_whisper_component_status",
-            lambda: status,
-        )
-        monkeypatch.setattr(
-            whisper_component_service,
-            "start_whisper_component_install",
-            lambda: {**status, "status": "downloading"},
-        )
-
-        unauthorized = self.client.get("/asr/whisper-component")
-        assert unauthorized.status_code == 401
-
-        listed = self.client.get(
-            "/asr/whisper-component",
-            headers=self.auth_headers(),
-        )
-        assert listed.status_code == 200
-        assert listed.json()["target"] == "test-target"
-
-        missing_client_header = self.client.post(
-            "/asr/whisper-component/install",
-            headers=self.auth_headers(),
-        )
-        assert missing_client_header.status_code == 403
-
-        started = self.client.post(
-            "/asr/whisper-component/install",
-            headers=self.auth_headers(include_client=True),
-        )
-        assert started.status_code == 200
-        assert started.json()["status"] == "downloading"
+    def test_probe_requires_opt_in_and_uses_synthetic_sample(self, monkeypatch):
+        from pathlib import Path
+        calls = []
+        async def probe(path, endpoint, model, **kwargs):
+            assert Path(path).name == "audux-tone.wav"
+            assert Path(path).read_bytes().startswith(b"RIFF")
+            calls.append(endpoint)
+            return {"segments": []}
+        monkeypatch.setattr("app.services.asr_probe_service.transcribe_external_audio", probe)
+        self.add_setting("asr.provider", "external")
+        self.add_setting("asr.external.model_name", "test")
+        self.add_setting("asr.external.endpoint", "https://asr.example.test/v1")
+        headers = self.auth_headers(include_client=True)
+        assert self.client.post("/asr/probe", headers=self.auth_headers()).status_code == 403
+        assert self.client.post("/asr/probe", headers=headers).status_code == 400
+        assert not calls
+        self.add_setting("asr.external.allow_remote_endpoint", "true")
+        assert self.client.post("/asr/probe", headers=headers).json() == {"has_segments": False}
+        assert len(calls) == 1
 
     def test_external_preprocessing_status_is_protected(self, monkeypatch):
         monkeypatch.setattr(

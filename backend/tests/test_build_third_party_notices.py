@@ -18,7 +18,7 @@ def test_render_notices_is_deterministic_and_deduplicates_license_texts() -> Non
     assert "[npm] missing 3.0" in rendered
 
 
-def test_build_notices_separates_lite_and_companion_dependencies(tmp_path, monkeypatch):
+def test_build_notices_separates_python_and_npm_dependencies(tmp_path, monkeypatch):
     for name in ("npm", "python"):
         monkeypatch.setattr(
             build_third_party_notices, f"{name}_notices",

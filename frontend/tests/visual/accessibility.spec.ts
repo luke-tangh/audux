@@ -80,23 +80,6 @@ async function mockLibraryApi(
       return;
     }
 
-    if (url.pathname === "/asr/whisper-component") {
-      await route.fulfill({
-        json: {
-          status: "not_installed",
-          available: false,
-          source: null,
-          app_version: "0.8.0-beta.1",
-          target: "test-target",
-          downloaded_bytes: 0,
-          total_bytes: null,
-          error_message: null
-        },
-        headers
-      });
-      return;
-    }
-
     if (url.pathname === "/maintenance/database-backups") {
       await route.fulfill({ json: [], headers });
       return;

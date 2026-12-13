@@ -18,7 +18,6 @@ type Notify = (message: string, type?: ToastType) => void;
 type UsePlaybackQueueParams = {
   audioItems: AudioItem[];
   setAudioItems: Dispatch<SetStateAction<AudioItem[]>>;
-  setPlaylistItemsRaw: Dispatch<SetStateAction<AudioItem[]>>;
   setSelected: Dispatch<SetStateAction<AudioItem | null>>;
   ensureBackendReady: () => Promise<void>;
   validationToken: number;
@@ -30,7 +29,6 @@ export const PLAYBACK_SESSION_STORAGE_KEY = "audux-playback-session";
 export function usePlaybackQueue({
   audioItems,
   setAudioItems,
-  setPlaylistItemsRaw,
   setSelected,
   ensureBackendReady,
   validationToken,
@@ -187,7 +185,6 @@ export function usePlaybackQueue({
         : item;
 
     setAudioItems((rows) => rows.map(patch));
-    setPlaylistItemsRaw((rows) => rows.map(patch));
     setPlaybackQueue((rows) => rows.map(patch));
     setSelected((prev) => (prev ? patch(prev) : prev));
     setPlaying((prev) => (prev ? patch(prev) : prev));

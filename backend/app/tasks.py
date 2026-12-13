@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import json
 
 from sqlmodel import Session
@@ -25,28 +24,26 @@ from .task_repository import (
     recover_interrupted_tasks,
     set_audio_task_status,
 )
-from .worker_supervisor import run_supervised_loop
+from .task_runtime import run_blocking, transition
+from .worker_supervisor import PersistentWorker
 
 
 logger = get_logger(__name__)
 engine = db.engine
-_task_runner_started = False
-_worker_task: asyncio.Task[None] | None = None
+_worker = PersistentWorker("ai_asr", 1.0)
 
 
 def _mark_task_failed_or_canceled_after_exception(task_id: int, exc: Exception):
     with Session(db.engine) as session:
-        session.expire_all()
-        fresh = session.get(AITask, task_id)
+        if not transition(session, AITask, task_id, ("running", "cancel_requested")):
+            return
+        fresh = session.get(AITask, task_id, populate_existing=True)
 
         if fresh and fresh.status in CANCEL_REQUEST_STATUSES:
             finalize_canceled_task(session, task_id)
             return
 
         if not fresh:
-            return
-
-        if fresh.status in {"done", "failed", "canceled"}:
             return
 
         fresh.status = "failed"
@@ -76,13 +73,19 @@ def _mark_task_failed_or_canceled_after_exception(task_id: int, exc: Exception):
         session.commit()
 
 
-async def _worker_iteration() -> None:
-    snapshot: TaskSnapshot | None = None
+def _claim_snapshot() -> TaskSnapshot | None:
     with Session(db.engine) as session:
         task = claim_next_pending_task(session)
-        if task:
-            snapshot = _snapshot_task(task)
+        return _snapshot_task(task) if task else None
 
+
+def _finalize_canceled(task_id: int) -> None:
+    with Session(db.engine) as session:
+        finalize_canceled_task(session, task_id)
+
+
+async def _worker_iteration() -> None:
+    snapshot = await run_blocking(_claim_snapshot)
     if not snapshot:
         return
 
@@ -94,44 +97,15 @@ async def _worker_iteration() -> None:
         else:
             raise ValueError(f"Unknown task type: {snapshot.task_type}")
     except TaskCanceled:
-        with Session(db.engine) as session:
-            finalize_canceled_task(session, snapshot.id)
+        await run_blocking(_finalize_canceled, snapshot.id)
     except Exception as error:
         logger.exception("AI/ASR task failed id=%s", snapshot.id)
-        _mark_task_failed_or_canceled_after_exception(snapshot.id, error)
-
-
-async def worker_loop() -> None:
-    await run_supervised_loop(
-        "ai_asr",
-        _worker_iteration,
-        poll_interval=1.0,
-    )
+        await run_blocking(_mark_task_failed_or_canceled_after_exception, snapshot.id, error)
 
 
 def start_worker_once() -> asyncio.Task[None]:
-    global _task_runner_started, _worker_task
-
-    if _worker_task is not None and not _worker_task.done():
-        return _worker_task
-
-    try:
-        recover_interrupted_tasks()
-    except Exception:
-        logger.exception("Failed to recover interrupted AI/ASR tasks")
-
-    _task_runner_started = True
-    _worker_task = asyncio.create_task(worker_loop())
-    return _worker_task
+    return _worker.start(_worker_iteration, recover_interrupted_tasks)
 
 
 async def stop_worker() -> None:
-    global _task_runner_started, _worker_task
-    task = _worker_task
-    _worker_task = None
-    _task_runner_started = False
-    if task is None:
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    await _worker.stop()

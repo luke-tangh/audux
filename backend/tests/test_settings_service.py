@@ -41,11 +41,7 @@ def llm_values(**overrides: str) -> dict[str, str]:
 
 def asr_values(**overrides: str) -> dict[str, str]:
     values = {
-        "asr.provider": "faster_whisper",
-        "asr.model_name": "small",
-        "asr.device": "cpu",
-        "asr.compute_type": "int8",
-        "asr.beam_size": "5",
+        "asr.provider": "external",
         "asr.external.endpoint": "",
         "asr.external.model_name": "",
         "asr.external.api_key": "",
@@ -117,6 +113,17 @@ class TestSettingsSectionUpdate:
         remote["asr.external.allow_remote_endpoint"] = "true"
         update_settings_section(settings_session, "asr", remote)
         assert settings_session.get(Setting, "asr.provider").value == "external"
+
+    def test_disabling_remote_asr_revokes_prior_consent(self, settings_session: Session):
+        values = asr_values(**{
+            "asr.external.endpoint": "https://asr.example.test/v1",
+            "asr.external.model_name": "offline",
+            "asr.external.allow_remote_endpoint": "true",
+        })
+        update_settings_section(settings_session, "asr", values)
+        update_settings_section(settings_session, "asr", {**values, "asr.provider": "disabled"})
+        assert settings_session.get(Setting, "asr.provider").value == "disabled"
+        assert settings_session.get(Setting, "asr.external.allow_remote_endpoint").value == "false"
 
     def test_requires_the_complete_known_key_set(self, settings_session: Session):
         incomplete = llm_values()

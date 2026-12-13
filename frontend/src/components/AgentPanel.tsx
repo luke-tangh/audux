@@ -142,23 +142,42 @@ export default function AgentPanel(props: Props) {
       const expectedRunId = activeRun.id;
       const expectedConversationId = activeRun.conversation_id;
       const expectedSeq = conversationRequestSeqRef.current;
-      const run = await api.getAgentRun(expectedRunId);
+      const run = await api.getAgentRunStatus(expectedRunId);
       if (
         expectedSeq !== conversationRequestSeqRef.current ||
         activeRunRef.current?.id !== expectedRunId ||
         activeConversationIdRef.current !== expectedConversationId
       ) return;
-      setActiveRun(run);
       if (TERMINAL_TASK_STATUSES.has(run.status)) {
         await loadConversations(run.conversation_id);
-        if (activeConversationIdRef.current === run.conversation_id) {
-          setActiveRun(run);
-        }
+      } else {
+        setActiveRun((current) => current?.id === run.id && current.status !== "cancel_requested"
+          ? { ...current, ...run }
+          : current);
       }
     },
     onError: (error) =>
       props.notify(toErrorMessage(error), "error")
   });
+
+  async function cancelRun(run: AgentRun) {
+    const seq = conversationRequestSeqRef.current;
+    try {
+      const result = await api.cancelAgentRun(run.id);
+      if (
+        seq !== conversationRequestSeqRef.current ||
+        activeRunRef.current?.id !== run.id ||
+        activeConversationIdRef.current !== run.conversation_id
+      ) return;
+      if (TERMINAL_TASK_STATUSES.has(result.status)) {
+        await loadConversations(run.conversation_id);
+      } else {
+        setActiveRun(result);
+      }
+    } catch (error) {
+      props.notify(toErrorMessage(error), "error");
+    }
+  }
 
   async function changeScope(value: string) {
     const next = JSON.parse(value) as AgentScope;
@@ -199,7 +218,6 @@ export default function AgentPanel(props: Props) {
       ) return;
       setQuestion("");
       setActiveRun(run);
-      await loadConversation(conversation.id);
       await loadConversations(conversation.id);
     } catch (error) {
       props.notify(toErrorMessage(error), "error");
@@ -260,10 +278,16 @@ export default function AgentPanel(props: Props) {
       if (conversationId) await loadConversations(conversationId);
     } catch (error) {
       props.notify(toErrorMessage(error), "error");
+      if (conversationId && activeConversationIdRef.current === conversationId) {
+        await loadConversations(conversationId).catch(() => undefined);
+      }
     } finally {
       setPlanAction(null);
     }
   }
+
+  const uploads = activeRun?.operation_plan?.items.filter(item => item.tool_name === "queue_transcription") ?? [];
+  const destination = uploads[0]?.after;
 
   return (
     <main className="workspace agent-workspace">
@@ -329,7 +353,12 @@ export default function AgentPanel(props: Props) {
                   <span className="agent-message-role">{message.role === "user" ? t("agent.you") : t("agent.name")}</span>
                   <p>{message.content}</p>
                   {message.citations.length > 0 && <div className="agent-citations">
-                    {message.citations.map((citation) => (
+                    {message.citations.map((citation) => !citation.segment_id || citation.start_seconds == null ? (
+                      <div className="agent-citation" key={citation.id}>
+                        <span>[{citation.label}] {citation.audio_title} · {t(citation.transcript_id ? "agent.textOnly" : "agent.metadata")}</span>
+                        <q>{citation.quote}</q>
+                      </div>
+                    ) : (
                       <button type="button" key={citation.id} className="agent-citation" onClick={() => void props.onPlayCitation(citation.audio_id, citation.start_seconds || 0)}>
                         <span>[{citation.label}] {citation.audio_title} · {formatDuration(citation.start_seconds || 0)}</span>
                         <q>{citation.quote}</q>
@@ -350,6 +379,19 @@ export default function AgentPanel(props: Props) {
                     </span>
                   </div>
                   <p className="agent-plan-warning">{t("agent.plan.warning")}</p>
+                  {activeRun.operation_plan.status === "awaiting_approval" && destination && (
+                    <p className="agent-plan-warning">
+                      {t("submission.upload", {
+                        count: uploads.length,
+                        endpoint: destination.endpoint || t("submission.missing"),
+                        model: destination.model_name || t("submission.missing"),
+                        mode: t(destination.chunking_enabled ? "submission.chunks" : "submission.original")
+                      })}
+                    </p>
+                  )}
+                  {activeRun.operation_plan.source_revisions?.map(source => (
+                    <p key={source.revision_id}>{t("agent.plan.source", { audio: source.audio_id, revision: source.revision_id })}</p>
+                  ))}
                   <div className="agent-operation-items">
                     {activeRun.operation_plan.items.map((item) => (
                       <article key={item.id} className="agent-operation-item">
@@ -373,10 +415,16 @@ export default function AgentPanel(props: Props) {
                       </Button>
                     </div>
                   )}
+                  {activeRun.operation_plan.status === "failed" && (
+                    <Button variant="tonal" onClick={() => {
+                      const original = active?.messages?.find(row => row.id === activeRun.user_message_id);
+                      if (original) setQuestion(original.content);
+                    }}>{t("agent.plan.redraft")}</Button>
+                  )}
                   {activeRun.operation_plan.error_message && <p className="agent-error">{activeRun.operation_plan.error_message}</p>}
                 </section>
               )}
-              {activeRun && !TERMINAL_TASK_STATUSES.has(activeRun.status) && <div className="agent-running"><span className="activity-spinner" /> {t("agent.running")} <Button size="sm" onClick={() => void api.cancelAgentRun(activeRun.id).then(setActiveRun).catch((error) => props.notify(toErrorMessage(error), "error"))}>{t("common.actions.cancel")}</Button></div>}
+              {activeRun && !TERMINAL_TASK_STATUSES.has(activeRun.status) && <div className="agent-running"><span className="activity-spinner" /> {t("agent.running")} <Button size="sm" disabled={activeRun.status === "cancel_requested"} onClick={() => void cancelRun(activeRun)}>{t("common.actions.cancel")}</Button></div>}
               {activeRun?.status === "failed" && <div className="agent-error" role="alert">{activeRun.error_message || t("agent.failed")}</div>}
               <div ref={messageEndRef} />
             </div>

@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from ..models import LibraryHealthTask, now_iso
+from ..task_runtime import request_cancel, transition
 from .errors import ServiceError
 
 
@@ -85,19 +86,11 @@ def create_health_task(
 
 
 def cancel_health_task(session: Session, task_id: int) -> dict:
-    task = session.get(LibraryHealthTask, task_id)
+    task, _ = request_cancel(session, LibraryHealthTask, task_id)
     if not task:
         raise ServiceError(404, "Library health task not found", "health.task_not_found")
-    if task.status not in ACTIVE_HEALTH_STATUSES:
+    if task.status not in {"canceled", "cancel_requested"}:
         raise ServiceError(400, "Library health task cannot be canceled", "health.cannot_cancel")
-    timestamp = now_iso()
-    if task.status == "pending":
-        task.status = "canceled"
-        task.finished_at = timestamp
-    else:
-        task.status = "cancel_requested"
-    task.updated_at = timestamp
-    session.add(task)
     session.commit()
     session.refresh(task)
     return serialize_health_task(task)
@@ -156,11 +149,10 @@ def update_task_progress(
     processed: int,
     total: int | None = None,
 ) -> None:
-    task.processed_items = processed
+    changes = {"processed_items": processed}
     if total is not None:
-        task.total_items = total
-    task.updated_at = now_iso()
-    session.add(task)
+        changes["total_items"] = total
+    transition(session, LibraryHealthTask, task.id, ("running",), **changes)
     session.commit()
     session.refresh(task)
 
@@ -174,15 +166,13 @@ def finish_task(
     error: Exception | None = None,
 ) -> None:
     timestamp = now_iso()
-    task.status = status
-    task.result_json = (
-        json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        if result is not None
-        else None
-    )
-    task.error_message = str(error) if error else None
-    task.error_code = "health.check_failed" if error else None
-    task.finished_at = timestamp
-    task.updated_at = timestamp
-    session.add(task)
+    if not transition(
+        session, LibraryHealthTask, task.id, ("running",),
+        status=status, finished_at=timestamp,
+        result_json=json.dumps(result, ensure_ascii=False, separators=(",", ":")) if result is not None else None,
+        error_message=str(error) if error else None,
+        error_code="health.check_failed" if error else None,
+    ):
+        transition(session, LibraryHealthTask, task.id, ("cancel_requested",),
+                   status="canceled", finished_at=timestamp)
     session.commit()

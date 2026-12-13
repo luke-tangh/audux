@@ -5,7 +5,6 @@ import { useDialog } from "./dialog/UnifiedDialog";
 import { useTheme } from "../theme";
 import { useLocale } from "../i18n/LocaleProvider";
 import { useTranslation } from "react-i18next";
-import { usePolling } from "../hooks/usePolling";
 import { useIntelligenceSettings } from "../hooks/settings/useIntelligenceSettings";
 import { useLibrarySettings } from "../hooks/settings/useLibrarySettings";
 import { useLibraryHealthSettings } from "../hooks/settings/useLibraryHealthSettings";
@@ -77,14 +76,6 @@ export default function SettingsPanel({
   useEffect(() => {
     loadLogs().catch(console.error);
   }, []);
-
-  usePolling({
-    intervalMs: 3000,
-    task: async () => {
-      await intelligence.refreshWhisperComponent();
-    },
-    onError: console.error
-  });
 
   async function saveDirtySettings() {
     const failedSection = await intelligence.flushDirty();
@@ -235,11 +226,9 @@ export default function SettingsPanel({
 
         {activeTab === "asr" && (
           <AsrSettingsTab
-            asrProvider={intelligence.asr.provider}
-            asrModelName={intelligence.asr.modelName}
-            asrDevice={intelligence.asr.device}
-            asrComputeType={intelligence.asr.computeType}
-            asrBeamSize={intelligence.asr.beamSize}
+            onTestAsr={intelligence.testAsr}
+            testingAsr={intelligence.testingAsr}
+            testResult={intelligence.asrTestResult}
             externalEndpoint={intelligence.asr.externalEndpoint}
             externalModelName={intelligence.asr.externalModelName}
             externalApiKey={intelligence.asr.externalApiKey}
@@ -258,12 +247,6 @@ export default function SettingsPanel({
             externalCaseGlossary={intelligence.asr.externalCaseGlossary}
             externalPreprocessing={intelligence.externalPreprocessing}
             externalWarning={intelligence.asrWarning}
-            whisperComponent={intelligence.whisperComponent}
-            onAsrProviderChange={(value) => intelligence.setAsrField("provider", value)}
-            onAsrModelNameChange={(value) => intelligence.setAsrField("modelName", value)}
-            onAsrDeviceChange={(value) => intelligence.setAsrField("device", value)}
-            onAsrComputeTypeChange={(value) => intelligence.setAsrField("computeType", value)}
-            onAsrBeamSizeChange={(value) => intelligence.setAsrField("beamSize", value)}
             onExternalEndpointChange={(value) => intelligence.setAsrField("externalEndpoint", value)}
             onExternalModelNameChange={(value) => intelligence.setAsrField("externalModelName", value)}
             onExternalApiKeyChange={(value) => intelligence.setAsrField("externalApiKey", value)}
@@ -285,9 +268,6 @@ export default function SettingsPanel({
             onResetExternalCaseGlossary={() =>
               intelligence.setAsrField("externalCaseGlossary", DEFAULT_CASE_GLOSSARY)
             }
-            onInstallWhisperComponent={intelligence.installWhisperComponent}
-            onCancelWhisperComponentInstall={intelligence.cancelWhisperComponentInstall}
-            onRemoveWhisperComponent={intelligence.removeWhisperComponent}
             saveStatus={intelligence.asrAutoSave.status}
             saveError={intelligence.asrAutoSave.error}
             onRetrySave={intelligence.asrAutoSave.retry}

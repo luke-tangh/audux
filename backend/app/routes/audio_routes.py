@@ -89,9 +89,10 @@ def batch_task_status(payload: BatchAudioRequest, session: Session = Depends(get
 @router.post("/audio-items/batch/transcribe", response_model=BatchTaskResponse)
 def batch_transcribe(
     payload: BatchAudioRequest,
+    fingerprint: str | None = None,
     session: Session = Depends(get_session),
 ):
-    return audio_task_service.batch_transcribe(session, payload.audio_ids)
+    return audio_task_service.batch_transcribe(session, payload.audio_ids, fingerprint)
 
 
 @router.post("/audio-items/batch/analyze", response_model=BatchTaskResponse)

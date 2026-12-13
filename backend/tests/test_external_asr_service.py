@@ -324,6 +324,7 @@ async def test_short_audio_is_uploaded_directly_and_required_gets_coarse_timelin
     result = await _transcribe(source, timestamp_policy="required")
 
     assert calls[0]["file_path"] == str(source)
+    assert result["quality_metrics"]["coarse_timestamps"] is True
     assert calls[0]["timestamp_policy"] == "preferred"
     assert result["segments"][0]["start_seconds"] == 0
     assert result["segments"][0]["end_seconds"] == 12.5
@@ -338,6 +339,11 @@ async def test_long_audio_extracts_and_uploads_chunks_sequentially(
     source.write_bytes(b"audio")
     extracted: list[AudioChunk] = []
     uploads: list[str] = []
+    checks: list[int] = []
+
+    async def authorize():
+        checks.append(len(uploads))
+        return ""
 
     monkeypatch.setattr(external_asr_service, "_require_ffmpeg", lambda: ("ffmpeg", "ffprobe"))
     monkeypatch.setattr(external_asr_service, "_probe_duration", _async_value(65))
@@ -358,8 +364,9 @@ async def test_long_audio_extracts_and_uploads_chunks_sequentially(
     monkeypatch.setattr(external_asr_service, "_extract_chunk", fake_extract)
     monkeypatch.setattr(external_asr_service, "transcribe_external_audio", fake_transcribe)
 
-    result = await _transcribe(source)
+    result = await _transcribe(source, authorize_upload=authorize)
 
+    assert checks == [0, 1, 2]
     assert extracted == [
         AudioChunk(0, 28, CUT_KIND_VAD, 2),
         AudioChunk(27, 46.5, CUT_KIND_HARD),
@@ -499,6 +506,7 @@ async def _transcribe(
     timestamp_policy: str = "preferred",
     chunk_concurrency: int = 1,
     is_canceled=lambda: False,
+    authorize_upload=None,
 ):
     return await transcribe_external_audio_chunked(
         file_path=str(source),
@@ -517,4 +525,5 @@ async def _transcribe(
         formatting_enabled=False,
         case_glossary="",
         is_canceled=is_canceled,
+        authorize_upload=authorize_upload,
     )

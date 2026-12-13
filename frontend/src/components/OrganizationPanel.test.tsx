@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { DialogProvider } from "./dialog/UnifiedDialog";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../api";
@@ -9,7 +10,11 @@ import OrganizationPanel from "./OrganizationPanel";
 vi.mock("../api", () => ({
   api: {
     listOrganizationRuns: vi.fn(),
+    deleteOrganizationRun: vi.fn(),
+    previewOrganizationRun: vi.fn(),
     getOrganizationRun: vi.fn(),
+    getOrganizationRunStatus: vi.fn(),
+    listOrganizationProposals: vi.fn(),
     createOrganizationRun: vi.fn(),
     decideOrganizationProposal: vi.fn(),
     applyOrganizationRun: vi.fn()
@@ -49,6 +54,7 @@ const run: OrganizationRun = {
     id: 20,
     run_id: 8,
     audio_id: 7,
+    audio_title: "Synthetic recording",
     source_transcript_id: 3,
     source_segment_id: 4,
     kind: "correction",
@@ -87,20 +93,71 @@ const props = {
 
 function renderPanel() {
   return render(
-    <LocaleProvider>
+    <LocaleProvider><DialogProvider>
       <OrganizationPanel {...props} />
-    </LocaleProvider>
+    </DialogProvider></LocaleProvider>
   );
 }
 
 describe("OrganizationPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.previewOrganizationRun).mockResolvedValue({
+      target_ids: [7], asr_ids: [], llm_ids: [7], text_only: 0, resume_review: false,
+      character_limit: 12000, providers: { llm: { endpoint: "http://localhost/v1", model: "stub" } }, fingerprint: "preview"
+    });
     vi.mocked(api.listOrganizationRuns).mockResolvedValue([run]);
     vi.mocked(api.getOrganizationRun).mockResolvedValue(run);
+    const { proposals: _page, ...status } = run;
+    vi.mocked(api.getOrganizationRunStatus).mockResolvedValue({ ...status, pending_review_count: 0 });
     vi.mocked(api.createOrganizationRun).mockResolvedValue({ ...run, id: 9, status: "pending", proposals: [] });
     vi.mocked(api.decideOrganizationProposal).mockResolvedValue({ ...run.proposals![0], status: "accepted" });
     vi.mocked(api.applyOrganizationRun).mockResolvedValue({ ...run, status: "done", pending_review_count: 0 });
+  });
+
+  it("requires explicit confirmation to remove finished history", async () => {
+    const done = { ...run, status: "done", pending_review_count: 0 };
+    vi.mocked(api.listOrganizationRuns).mockResolvedValueOnce([done]).mockResolvedValue([]);
+    vi.mocked(api.getOrganizationRun).mockResolvedValue(done);
+    renderPanel();
+    expect(await screen.findByText(/Synthetic recording/)).toBeInTheDocument();
+    const name = /删除整理记录|Delete run history/;
+    fireEvent.click(screen.getByRole("button", { name }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/已应用的改动|Applied changes/);
+    expect(api.deleteOrganizationRun).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name }));
+    await waitFor(() => expect(api.deleteOrganizationRun).toHaveBeenCalledWith(8));
+    await waitFor(() => expect(screen.queryByText(/Synthetic recording/)).not.toBeInTheDocument());
+  });
+
+  it("keeps loaded pages while reviewing later proposals", async () => {
+    const second = { ...run.proposals![0], id: 21, proposed_value: { text: "Second" } };
+    vi.mocked(api.getOrganizationRun).mockResolvedValue({
+      ...run, proposal_counts: { pending: 2 }, pending_review_count: 2
+    });
+    const { proposals: _page, ...status } = run;
+    vi.mocked(api.getOrganizationRunStatus).mockResolvedValue(status);
+    vi.mocked(api.listOrganizationProposals).mockResolvedValue({ items: [second], total: 2, offset: 1, limit: 50 });
+    vi.mocked(api.decideOrganizationProposal).mockResolvedValue({ ...second, status: "accepted" });
+    renderPanel();
+    fireEvent.click(await screen.findByRole("button", { name: /1\/2/ }));
+    await screen.findByText("Second", { selector: "strong" });
+    expect(api.listOrganizationProposals).toHaveBeenCalledWith(8, 1);
+    fireEvent.click(screen.getAllByRole("button", { name: /^(接受|Accept)$/ })[1]);
+    await waitFor(() => expect(api.getOrganizationRunStatus).toHaveBeenCalledWith(8));
+    expect(screen.getByText("Second", { selector: "strong" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^(接受|Accept)$/ })).toHaveLength(1);
+    expect(api.getOrganizationRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls status until review and then requests the first page", async () => {
+    vi.mocked(api.getOrganizationRun).mockResolvedValueOnce({ ...run, status: "running", proposals: [] });
+    vi.mocked(api.getOrganizationRunStatus).mockResolvedValue(run);
+    renderPanel();
+    await waitFor(() => expect(api.getOrganizationRunStatus).toHaveBeenCalledWith(8), { timeout: 3000 });
+    await screen.findByRole("textbox", { name: /接受前编辑|Edit before accepting/ });
+    expect(api.getOrganizationRun).toHaveBeenCalledTimes(2);
   });
 
   it("creates a frozen run for the selected scope", async () => {
@@ -108,9 +165,12 @@ describe("OrganizationPanel", () => {
     await screen.findByText(/整理 Run #8|Organization run #8/);
     fireEvent.click(screen.getByRole("button", { name: /创建整理 Run|Create organization run/ }));
 
+    expect(await screen.findByText(/12,000/)).toBeInTheDocument();
+    expect(api.createOrganizationRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /确认并开始|Confirm and start/ }));
     await waitFor(() => expect(api.createOrganizationRun).toHaveBeenCalledWith(
       { kind: "library" },
-      expect.objectContaining({ generate_corrections: true, transcribe_missing: false })
+      expect.objectContaining({ generate_corrections: true, transcribe_missing: false }), "preview"
     ));
   });
 

@@ -46,8 +46,11 @@ def _configured_audio_ids() -> frozenset[int] | None:
 
 
 class AuduxMcpServer:
-    def __init__(self, session: Session, allowed_audio_ids: frozenset[int]):
+    def __init__(
+        self, session: Session, allowed_audio_ids: frozenset[int], *, scope: AgentScope | None = None,
+    ):
         self.session = session
+        self.scope = scope
         self.allowed_audio_ids = allowed_audio_ids
         self.legacy_protocol_version: str | None = None
 
@@ -229,6 +232,7 @@ class AuduxMcpServer:
                         allowed_audio_ids=self.allowed_audio_ids,
                         session_id="mcp-stdio",
                         permission="read",
+                        scope=self.scope,
                     ),
                     capabilities=LLMCapabilities(tool_calling=True),
                 )
@@ -280,7 +284,10 @@ def serve_stdio(input_stream: TextIO = sys.stdin, output_stream: TextIO = sys.st
         library_ids = resolve_scope(session, AgentScope(kind="library")).audio_ids
         configured = _configured_audio_ids()
         allowed = library_ids if configured is None else library_ids.intersection(configured)
-        server = AuduxMcpServer(session, allowed)
+        # The descriptor is for display only. Explicit selections remain bounded
+        # by the configuration limit and contain only IDs still in the library.
+        scope = AgentScope(kind="library") if configured is None else None
+        server = AuduxMcpServer(session, allowed, scope=scope)
         for line in input_stream:
             if len(line) > MAX_REQUEST_CHARACTERS:
                 response = server._error(None, -32600, "Request too large")

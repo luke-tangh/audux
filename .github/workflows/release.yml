@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       signed_preflight:
-        description: Build a main-branch candidate with a signed Whisper manifest without publishing
+        description: Build a main-branch candidate with provenance attestations without publishing
         required: true
         default: false
         type: boolean
@@ -68,13 +68,10 @@ jobs:
     needs: [quality-gates, release-context]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # This environment scopes signing secrets and allowed refs. It intentionally
+    # This environment restricts allowed refs. It intentionally
     # has no required reviewer because Audux is maintained by one person.
     environment:
       name: ${{ needs.release-context.outputs.mode == 'signed' && 'release' || 'internal-build' }}
-    env:
-      AUDUX_WHISPER_MANIFEST_PUBLIC_KEY: ${{ secrets.AUDUX_WHISPER_MANIFEST_PUBLIC_KEY }}
-      AUDUX_REQUIRE_WHISPER_MANIFEST_SIGNATURE: ${{ needs.release-context.outputs.mode == 'signed' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -124,10 +121,6 @@ jobs:
       - name: Verify historical library upgrades and rollback on Linux
         if: matrix.name == 'linux-x64'
         run: uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist/audux-lite
-      - name: Install Whisper companion dependencies
-        run: uv sync --locked --extra asr --group build
-      - name: Build Whisper companion
-        run: uv run --locked --extra asr --group build python backend/build_whisper_companion.py
       - name: Validate and stage platform artifacts
         run: >-
           uv run --locked python backend/release_artifacts.py stage
@@ -168,36 +161,18 @@ jobs:
           version: "0.13.15"
           enable-cache: true
           cache-suffix: ${{ github.job }}
-      - name: Install manifest signing dependencies
-        run: uv sync --locked
-      - name: Build Whisper component manifest
-        run: >-
-          uv run --locked python backend/build_whisper_manifest.py
-          --input release-artifacts
-          --output release-metadata/whisper-components.json
-          --version "${{ needs.release-context.outputs.version }}"
-      - name: Sign and verify Whisper component manifest
-        env:
-          AUDUX_WHISPER_MANIFEST_PRIVATE_KEY: ${{ secrets.AUDUX_WHISPER_MANIFEST_PRIVATE_KEY }}
-          AUDUX_WHISPER_MANIFEST_PUBLIC_KEY: ${{ secrets.AUDUX_WHISPER_MANIFEST_PUBLIC_KEY }}
-        run: >-
-          uv run --locked python backend/sign_whisper_manifest.py
-          release-metadata/whisper-components.json
       - name: Assemble exact public asset set and checksums
         run: >-
           uv run --locked python backend/release_artifacts.py assemble
           --input release-artifacts
-          --metadata release-metadata
           --output release-assets
-          --version "${{ needs.release-context.outputs.version }}"
       - name: Generate build provenance attestations
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release-assets/*
-      - name: Verify candidate signature, contents and provenance
+      - name: Verify candidate contents and provenance
         env:
           GH_TOKEN: ${{ github.token }}
-          AUDUX_WHISPER_MANIFEST_PUBLIC_KEY: ${{ secrets.AUDUX_WHISPER_MANIFEST_PUBLIC_KEY }}
         run: >-
           uv run --locked python backend/release_artifacts.py verify
           --input release-assets --repo "${GITHUB_REPOSITORY}" --source-sha "${GITHUB_SHA}"

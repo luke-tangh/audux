@@ -34,13 +34,8 @@ Lite 默认使用 `~/.audux/`。可在启动前设置 `AUDUX_DATA_DIR`，指向�
 - `browser-lite.lock` 用于识别正在运行的 Lite 服务。进程退出时操作系统自动释放锁，
   文件可以保留。请勿在服务运行时删除它。
 - `covers/`、`logs/`、`exports/` 和 `backups/` 分别存放应用生成的封面、日志、导出和快照。
-- `components/` 保存按版本和平台安装的可选 Whisper companion。
-- `models/` 保存按需下载的本地模型权重。
+- 旧版本可能留下 `components/` 和 `models/`。Lite 2.0 保留这些文件供回滚使用。
 - `local_api_token` 是后端自动生成的随机 Token，不得记录、提交或复制到测试夹具。
-
-Whisper companion 的远程清单必须通过随应用内置的 Ed25519 公钥验证；清单签名、压缩包
-SHA-256/大小、可执行文件 SHA-256/大小任一不匹配都会在原子替换前终止安装。启动已安装的
-companion 前也会重新计算可执行文件哈希，避免本地组件被替换后继续运行。
 
 原始音频仍位于用户选择的媒体库目录，不会复制进 `~/.audux/`，也不会被 Audux 修改。
 

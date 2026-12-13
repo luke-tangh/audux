@@ -9,7 +9,6 @@ import type {
   ExternalAsrPreprocessingStatus,
   PendingDatabaseRestore,
   PortableArchiveRecord,
-  WhisperComponentStatus
 } from "../types";
 import type { ApiContext } from "./context";
 
@@ -53,18 +52,9 @@ export function createSettingsApi(context: ApiContext) {
         body: JSON.stringify({ values })
       }),
     listSettings: () => request<SettingRecord[]>("/settings"),
-    getWhisperComponentStatus: () =>
-      request<WhisperComponentStatus>("/asr/whisper-component"),
+    testAsr: () => request<{ has_segments: boolean }>("/asr/probe", { method: "POST" }),
     getExternalAsrPreprocessingStatus: () =>
       request<ExternalAsrPreprocessingStatus>("/asr/external-preprocessing"),
-    installWhisperComponent: () =>
-      request<WhisperComponentStatus>("/asr/whisper-component/install", { method: "POST" }),
-    cancelWhisperComponentInstall: () =>
-      request<WhisperComponentStatus>("/asr/whisper-component/install/cancel", {
-        method: "POST"
-      }),
-    removeWhisperComponent: () =>
-      request<WhisperComponentStatus>("/asr/whisper-component", { method: "DELETE" }),
     rebuildSearchIndex: () =>
       request<{ ok: boolean; count: number }>("/maintenance/rebuild-search-index", {
         method: "POST"

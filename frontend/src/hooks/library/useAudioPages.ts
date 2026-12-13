@@ -29,7 +29,6 @@ export function useAudioPages(
   >>({ tags: [], roots: [] });
   const [selected, setSelected] = useState<AudioItem | null>(null);
 
-  const [playlistItemsRaw, setPlaylistItemsRaw] = useState<AudioItem[]>([]);
   const [smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
   const [playbackQueueValidationToken, setPlaybackQueueValidationToken] = useState(0);
@@ -99,14 +98,18 @@ export function useAudioPages(
       startupReadyRef.current = true;
       setStartupState("ready");
       setStartupError("");
-      const { playlists } = await navigation.ensureNavigation();
+      try {
+        await navigation.ensureNavigation();
+      } catch (error) {
+        if (sequence !== loadSeqRef.current) return;
+        notify(toErrorMessage(error), "error");
+      }
       if (sequence !== loadSeqRef.current) return;
       setPlaybackQueueValidationToken((value) => value + 1);
 
       if (!isListView || (view === "playlist" && !selectedPlaylistId)) {
         hasLoadedListRef.current = false;
         loadedQuery.current = null;
-        setPlaylistItemsRaw([]);
         applyPage({ total: 0, limit: AUDIO_PAGE_LIMIT, offset: 0, has_more: false, items: [] }, [], false);
         if (isListView) setSelected(null);
         return;
@@ -122,19 +125,6 @@ export function useAudioPages(
         if (sequence !== loadSeqRef.current) return;
         items.push(...page.items);
       } while (page.has_more && page.items.length === MAX_PAGE_LIMIT && items.length < target);
-
-      const playlist = playlists.find((row) => row.id === selectedPlaylistId);
-      if (view === "playlist" && selectedPlaylistId && playlist?.kind !== "smart") {
-        const detail = await api.getPlaylist(selectedPlaylistId, { include_disabled_roots: true });
-        if (sequence !== loadSeqRef.current) return;
-        setPlaylistItemsRaw(detail.items.map((row) => ({
-          ...row.audio,
-          playlist_item_id: row.playlist_item.id,
-          playlist_order_index: row.playlist_item.order_index
-        })));
-      } else {
-        setPlaylistItemsRaw([]);
-      }
 
       applyPage(page, items, false);
       loadedQuery.current = queryKey;
@@ -208,15 +198,14 @@ export function useAudioPages(
         refresh();
       } else {
         setAudioItems((items) => items.map(merge));
-        setPlaylistItemsRaw((items) => items.map(merge));
       }
     }
   );
 
   return {
     audioItems, setAudioItems, audioTotal, setAudioTotal, audioHasMore,
-    searchLimited, searchLimit, facets, selected, setSelected, playlistItemsRaw,
-    setPlaylistItemsRaw, smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt,
+    searchLimited, searchLimit, facets, selected, setSelected,
+    smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt,
     playbackQueueValidationToken, ensureBackendReady, loading, refreshing, loadingMore,
     loadError, initialized, startupState, startupError, refresh, retryStartup, loadMoreAudioItems
   };

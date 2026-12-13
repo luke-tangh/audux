@@ -42,7 +42,7 @@ v2 发布前可[从源码启动](contributing/building.md#browser-lite)。
   增量扫描、缺失文件诊断和安全重新关联。
 - **播放与整理**：播放队列、倍速、进度记忆、Tag、手动与智能 Playlist、保存视图、
   显式多选和批量整理。
-- **可信 Transcript**：本地 Whisper companion 或外部 ASR、不可变 revision、Segment
+- **可信 Transcript**：本机或远程 ASR 接口、不可变 revision、Segment
   证据锚点、章节、质量 issue、逐段修订以及 TXT / JSON / SRT 导出。
 - **检索与 Agent**：SQLite FTS5、可播放引用、后端强制 scope、只读问答，以及经
   before/after 预览和一次性批准的低风险写操作。

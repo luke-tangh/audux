@@ -25,7 +25,7 @@ for _thread_env in (
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 import numpy as np
-import onnxruntime as ort
+import onnxruntime as ort  # type: ignore[import-untyped]
 
 
 SAMPLE_RATE = 16_000

@@ -103,6 +103,18 @@ class PlaylistItemAdd(BaseModel):
     audio_id: int
 
 
+class PlaylistItemMove(BaseModel):
+    before_item_id: int | None = Field(default=None, gt=0)
+    after_item_id: int | None = Field(default=None, gt=0)
+    direction: Literal["up", "down"] | None = None
+
+    @model_validator(mode="after")
+    def one_destination(self):
+        if sum(v is not None for v in (self.before_item_id, self.after_item_id, self.direction)) != 1:
+            raise ValueError("Specify one playlist destination")
+        return self
+
+
 class PlaylistItemsReorder(BaseModel):
     item_ids: List[int] = Field(min_length=1, max_length=500)
 
@@ -398,6 +410,7 @@ class OrganizationRunOptions(BaseModel):
 
 
 class OrganizationRunCreate(BaseModel):
+    preview_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     scope: AgentScope = Field(default_factory=AgentScope)
     options: OrganizationRunOptions = Field(default_factory=OrganizationRunOptions)
 

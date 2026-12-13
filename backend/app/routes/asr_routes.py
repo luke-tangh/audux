@@ -2,16 +2,12 @@ from fastapi import APIRouter, Depends
 from sqlmodel import Session
 
 from ..db import get_session
-from ..response_schemas import ExternalPreprocessingResponse, WhisperComponentResponse
-from ..services import external_asr_service, whisper_component_service
+from ..modules.transcript.admission import preview_upload
+from ..response_schemas import AsrUploadPreview, ExternalPreprocessingResponse, AsrProbeResponse
+from ..services import external_asr_service, asr_probe_service
 
 
 router = APIRouter(prefix="/asr")
-
-
-@router.get("/whisper-component", response_model=WhisperComponentResponse)
-def get_whisper_component_status():
-    return whisper_component_service.get_whisper_component_status()
 
 
 @router.get("/external-preprocessing", response_model=ExternalPreprocessingResponse)
@@ -19,19 +15,11 @@ def get_external_preprocessing_status():
     return external_asr_service.get_preprocessing_status()
 
 
-@router.post("/whisper-component/install", response_model=WhisperComponentResponse)
-def install_whisper_component():
-    return whisper_component_service.start_whisper_component_install()
+@router.get("/preview", response_model=AsrUploadPreview)
+def preview_asr(task_id: int | None = None, session: Session = Depends(get_session)):
+    return preview_upload(session, task_id)
 
 
-@router.post(
-    "/whisper-component/install/cancel",
-    response_model=WhisperComponentResponse,
-)
-def cancel_whisper_component_install():
-    return whisper_component_service.cancel_whisper_component_install()
-
-
-@router.delete("/whisper-component", response_model=WhisperComponentResponse)
-def remove_whisper_component(session: Session = Depends(get_session)):
-    return whisper_component_service.remove_whisper_component(session)
+@router.post("/probe", response_model=AsrProbeResponse)
+async def probe_asr(session: Session = Depends(get_session)):
+    return await asr_probe_service.probe_asr(session)

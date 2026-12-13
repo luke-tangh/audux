@@ -36,14 +36,9 @@ access to its data directory.
   process exits. Leave the file in place, especially while the server is running.
 - `covers/`, `logs/`, `exports/`, and `backups/` contain generated covers, logs, exports, and
   snapshots.
-- `components/` contains optional Whisper companions by version and platform.
-- `models/` contains on-demand local model weights.
+- Old installations may contain `components/` and `models/`. Lite 2.0 leaves them intact for rollback.
 - `local_api_token` is a backend-generated random secret. Never log, commit, or copy it into a
   fixture.
-
-A remote Whisper-component manifest must pass the embedded Ed25519 public-key check. A manifest
-signature, ZIP size/hash, or executable size/hash mismatch stops installation before atomic
-replacement. Audux rehashes an installed companion before launch to detect local replacement.
 
 Original audio remains in the selected media roots. Audux neither copies it into `~/.audux/` nor
 modifies it.

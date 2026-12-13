@@ -264,7 +264,7 @@ deletion semantics. The [compatibility contract](../reference/compatibility.md) 
 
 ## Lite 2.0 and later releases
 
-2.0 retires desktop installers and desktop updates. Lite keeps schema v6 and archive format v1.
+2.0 retires desktop installers, desktop updates and Whisper companion. Transcription uses a compatible API. Lite keeps schema v6 and archive format v1.
 
 The release line follows this order: establish trust, improve retrieval, deepen personal knowledge,
 refine transcripts, then automate ingestion. Version numbers express outcomes and dependency order,
@@ -276,11 +276,11 @@ model, compatibility path, resource budget, and acceptance dataset.
 - Prioritize public-release defects in installation, first launch, upgrades, rollback,
   suspend/resume, process exit, and provider compatibility instead of adding major features.
 - The release workflow accepts strict stable v2.x tags and validates the version, main ancestry,
-  localized release notes, signatures, and assembled artifacts before publication.
+  localized release notes, provenance, and assembled artifacts before publication.
 - Improve startup, scanning, search, playback, and task resource limits for large libraries while
   keeping diagnostics local and redacted by default.
 - Add Windows Authenticode and Apple Developer ID signing/notarization once project identity and
-  secure key management are available. Keep Whisper manifest verification independent.
+  secure key management are available.
 - Patch releases retain database schema v6, archive format v1, and the published Provider/MCP
   contracts.
 
@@ -385,7 +385,7 @@ major version.
 ## Current priorities
 
 1. Maintain the v2.0.x patch rhythm, validate real upgrade/rollback paths, and exercise the
-   generalized v2.x release flow with signed candidates before later minor releases.
+   generalized v2.x release flow with attested candidates before later minor releases.
 2. Fix the v2.1 embedding candidate, hybrid ranking algorithm, three-platform size/resource budgets,
    and bilingual retrieval gates without weakening FTS or offline operation.
 3. Write the v2.2 schema/archive ADR and migration rehearsal before implementing bookmark, clip, and

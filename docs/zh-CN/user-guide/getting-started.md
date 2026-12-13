@@ -72,12 +72,6 @@ Lite 会保存当前播放位置和偏好，再停止本机服务。也可在另
 uv sync --locked --group test
 ```
 
-如果需要直接在开发环境运行 faster-whisper：
-
-```bash
-uv sync --locked --extra asr
-```
-
 安装前端依赖：
 
 ```bash
@@ -114,7 +108,7 @@ npm run dev
 
 1. 在首次使用向导中选择本地音频目录或粘贴完整路径，如 `C:\Music` 或 `/home/me/Music`，再点击“添加并开始扫描”。
 2. Audux 创建媒体库并在后台扫描；首批结果出现后即可浏览和播放。
-3. 在设置中按需安装 Whisper companion 或配置外部 ASR / LLM。
+3. 如需转写，请[配置兼容的 ASR 服务](configuration.md#外部-asr)。按需单独配置 LLM。
 4. 使用 Tag、Playlist、保存视图和批量操作整理资料库。
 5. 在维护设置中创建数据库快照。快照可能含 API 密钥，请妥善保管，原始音频需另行备份。
 

@@ -1,3 +1,5 @@
+import { useDialog } from "./dialog/UnifiedDialog";
+import { useSubmissionPreview } from "../hooks/useSubmissionPreview";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toErrorMessage } from "../i18n/errors";
@@ -67,6 +69,9 @@ function proposalSummary(proposal: OrganizationProposal): string {
 
 export default function OrganizationPanel(props: Props) {
   const { t } = useTranslation();
+  const preview = useSubmissionPreview();
+  const dialog = useDialog();
+  const [moreRuns, setMoreRuns] = useState(false);
   const [runs, setRuns] = useState<OrganizationRun[]>([]);
   const [active, setActive] = useState<OrganizationRun | null>(null);
   const [scope, setScope] = useState<AgentScope>({ kind: "library" });
@@ -108,7 +113,8 @@ export default function OrganizationPanel(props: Props) {
     const rows = await api.listOrganizationRuns();
     if (seq !== runRequestSeqRef.current) return;
     setRuns(rows);
-    const runId = preferredId ?? activeRunIdRef.current ?? active?.id ?? rows[0]?.id;
+    setMoreRuns(rows.length === 50);
+    const runId = preferredId ?? activeRunIdRef.current ?? rows[0]?.id;
     activeRunIdRef.current = runId ?? null;
     if (runId) await selectRun(runId, seq);
     else setActive(null);
@@ -131,17 +137,18 @@ export default function OrganizationPanel(props: Props) {
       if (!active) return;
       const expectedRunId = active.id;
       const expectedSeq = runRequestSeqRef.current;
-      const run = await api.getOrganizationRun(expectedRunId);
+      const run = await api.getOrganizationRunStatus(expectedRunId);
       if (
         expectedSeq !== runRequestSeqRef.current ||
         activeRunIdRef.current !== expectedRunId
       ) return;
-      setActive(run);
       if (
         TERMINAL_ORGANIZATION_STATUSES.has(run.status) ||
         run.status === "awaiting_review"
       ) {
         await loadRuns(run.id);
+      } else {
+        setActive((current) => current?.id === run.id ? { ...current, ...run } : current);
       }
     },
     onError: (error) =>
@@ -153,7 +160,9 @@ export default function OrganizationPanel(props: Props) {
     const expectedSeq = runRequestSeqRef.current;
     setBusy(true);
     try {
-      const run = await api.createOrganizationRun(scope, options);
+      const info = await api.previewOrganizationRun(scope, options);
+      if (expectedSeq !== runRequestSeqRef.current || !await preview.organization(info)) return;
+      const run = await api.createOrganizationRun(scope, options, info.fingerprint);
       if (expectedSeq !== runRequestSeqRef.current) return;
       await loadRuns(run.id);
       props.notify(t("organization.created"), "success");
@@ -178,9 +187,27 @@ export default function OrganizationPanel(props: Props) {
     const runId = proposal.run_id;
     setBusy(true);
     try {
-      await api.decideOrganizationProposal(proposal.id, decision, decision === "accepted" ? editedValue(proposal) : undefined);
+      const updated = await api.decideOrganizationProposal(
+        proposal.id, decision, decision === "accepted" ? editedValue(proposal) : undefined
+      );
       if (activeRunIdRef.current !== runId) return;
-      await selectRun(runId);
+      setActive((current) => {
+        if (!current || current.id !== runId) return current;
+        const counts = { ...current.proposal_counts };
+        counts.pending = Math.max(0, (counts.pending ?? current.pending_review_count) - 1);
+        counts[updated.status] = (counts[updated.status] ?? 0) + 1;
+        return {
+          ...current,
+          proposal_counts: counts,
+          pending_review_count: counts.pending,
+          proposals: current.proposals?.map((item) => item.id === updated.id ? updated : item)
+        };
+      });
+      const seq = runRequestSeqRef.current;
+      const status = await api.getOrganizationRunStatus(runId);
+      if (seq !== runRequestSeqRef.current || activeRunIdRef.current !== runId) return;
+      setActive((current) => current?.id === runId ? { ...current, ...status } : current);
+      setRuns((rows) => rows.map((row) => row.id === runId ? { ...row, ...status } : row));
     } catch (error) {
       props.notify(toErrorMessage(error), "error");
     } finally {
@@ -211,7 +238,8 @@ export default function OrganizationPanel(props: Props) {
     try {
       const run = action === "cancel"
         ? await api.cancelOrganizationRun(runId)
-        : await api.retryOrganizationRun(runId);
+        : await preview.retryOrganization(runId);
+      if (!run) return;
       if (activeRunIdRef.current !== runId) return;
       await loadRuns(run.id);
     } catch (error) {
@@ -221,6 +249,55 @@ export default function OrganizationPanel(props: Props) {
     }
   }
 
+  async function clearHistory(id: number) {
+    if (!await dialog.confirm({
+      title: t("organization.deleteTitle", { id }), message: t("organization.deleteNotice"),
+      destructive: true, tone: "danger", confirmLabel: t("organization.delete")
+    })) return;
+    setBusy(true);
+    try {
+      await api.deleteOrganizationRun(id);
+      if (activeRunIdRef.current === id) activeRunIdRef.current = null;
+      setDrafts({});
+      await loadRuns();
+    } catch (error) {
+      props.notify(toErrorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadMoreRuns() {
+    setBusy(true);
+    try {
+      const rows = await api.listOrganizationRuns(runs.length);
+      setMoreRuns(rows.length === 50);
+      setRuns((current) => [...current, ...rows.filter(row => !current.some(prev => prev.id === row.id))]);
+    } catch (error) {
+      props.notify(toErrorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadMoreProposals() {
+    if (!active || busy) return;
+    const seq = runRequestSeqRef.current;
+    setBusy(true);
+    try {
+      const page = await api.listOrganizationProposals(active.id, active.proposals?.length ?? 0);
+      if (seq !== runRequestSeqRef.current || activeRunIdRef.current !== active.id) return;
+      setActive({ ...active, proposals: [...(active.proposals || []), ...page.items] });
+    } catch (error) {
+      props.notify(toErrorMessage(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const requests = active?.steps?.find(step => step.stage === "enrich")?.detail;
+  const reviewing = active?.status === "awaiting_review";
+  const proposalCount = Object.values(active?.proposal_counts ?? {}).reduce((sum, count) => sum + count, 0);
   const proposalsByKind = (active?.proposals || []).reduce<Record<string, OrganizationProposal[]>>((groups, proposal) => {
     (groups[proposal.kind] ||= []).push(proposal);
     return groups;
@@ -269,6 +346,7 @@ export default function OrganizationPanel(props: Props) {
                   <StatusPill value={run.status} />
                 </Button>
               ))}
+              {moreRuns && <Button disabled={busy} onClick={() => void loadMoreRuns()}>{t("audioList.loadMore")}</Button>}
             </div>
           </aside>
 
@@ -278,12 +356,16 @@ export default function OrganizationPanel(props: Props) {
                 <div className="organization-summary">
                   <div><h2>{t("organization.runTitle", { id: active.id })}</h2><p>{t("organization.counts", { targets: active.target_count, failed: active.failed_count, review: active.pending_review_count })}</p></div>
                   <div className="organization-run-actions">
-                    {!TERMINAL_ORGANIZATION_STATUSES.has(active.status) && <Button size="sm" variant="text" disabled={busy} onClick={() => void runAction("cancel")}>{t("common.actions.cancel")}</Button>}
+                    {!TERMINAL_ORGANIZATION_STATUSES.has(active.status) && <Button size="sm" variant="text" disabled={busy || active.status === "cancel_requested"} onClick={() => void runAction("cancel")}>{t("common.actions.cancel")}</Button>}
                     {(["failed", "canceled", "interrupted"].includes(active.status)) && <Button size="sm" variant="tonal" disabled={busy} onClick={() => void runAction("retry")}>{t("common.actions.retry")}</Button>}
+                    {TERMINAL_ORGANIZATION_STATUSES.has(active.status) && <Button size="sm" variant="text" disabled={busy} onClick={() => void clearHistory(active.id)}>{t("organization.delete")}</Button>}
                     <StatusPill value={active.status} />
                   </div>
                 </div>
-                <p className="organization-privacy">{t("organization.remoteCharacters", { count: active.remote_characters })}</p>
+                <p className="organization-privacy">{t("organization.remoteCharacters", {
+                  count: active.remote_characters, prepared: requests?.prepared ?? 0,
+                  attempted: requests?.attempted ?? 0, completed: requests?.completed ?? 0
+                })}</p>
                 {(active.targets || []).some((target) => target.error_message) && (
                   <div className="organization-target-errors" role="status">
                     {(active.targets || []).filter((target) => target.error_message).map((target) => (
@@ -304,13 +386,20 @@ export default function OrganizationPanel(props: Props) {
                 {(["correction", "tag", "description", "chapter"] as OrganizationProposalKind[]).map((kind) => {
                   const rows = proposalsByKind[kind] || [];
                   if (!rows.length) return null;
-                  const accepted = rows.some((row) => row.status === "accepted");
+                  const accepted = reviewing && rows.some((row) => row.status === "accepted");
                   return (
                     <section className="organization-proposal-group" key={kind}>
                       <header><h3>{t(`organization.kinds.${kind}`)}</h3>{accepted && <Button size="sm" variant="tonal" disabled={busy} onClick={() => void applyCategory(kind)}>{t("organization.applyCategory")}</Button>}</header>
                       {rows.map((proposal) => (
                         <article className="organization-proposal" key={proposal.id}>
                           <div className="organization-proposal-heading"><strong>{proposalSummary(proposal)}</strong><StatusPill value={proposal.status} /></div>
+                          <small>
+                            {proposal.audio_title && proposal.audio_title + " · "}
+                            {t("organization.audioTarget", { id: proposal.audio_id })}
+                          </small>
+                          {proposal.kind === "description" && <p className="organization-original">
+                            {t("organization.before", { value: objectValue(proposal.original_value, "text") || "—" })}
+                          </p>}
                           <small className="organization-confidence">{t("organization.confidence", { value: proposal.confidence })}</small>
                           {proposal.kind === "correction" && <p className="organization-original"><del>{objectValue(proposal.original_value, "text")}</del></p>}
                           {proposal.kind === "correction" && proposal.diff.length > 0 && (
@@ -323,10 +412,10 @@ export default function OrganizationPanel(props: Props) {
                               ))}
                             </div>
                           )}
-                          {proposal.status === "pending" && (proposal.kind === "correction" || proposal.kind === "description") && (
+                          {reviewing && proposal.status === "pending" && (proposal.kind === "correction" || proposal.kind === "description") && (
                             <TextareaField label={t("organization.editProposal")} value={drafts[proposal.id] ?? objectValue(proposal.proposed_value, "text")} onValueChange={(value) => setDrafts((current) => ({ ...current, [proposal.id]: value }))} />
                           )}
-                          {proposal.status === "pending" && proposal.kind === "tag" && (
+                          {reviewing && proposal.status === "pending" && proposal.kind === "tag" && (
                             <TextField label={t("organization.editProposal")} value={drafts[proposal.id] ?? objectValue(proposal.proposed_value, "name")} onValueChange={(value) => setDrafts((current) => ({ ...current, [proposal.id]: value }))} />
                           )}
                           {proposal.rationale && <p>{proposal.rationale}</p>}
@@ -337,7 +426,7 @@ export default function OrganizationPanel(props: Props) {
                               </Button>
                             ))}
                           </div>
-                          {proposal.status === "pending" && <div className="organization-decisions">
+                          {reviewing && proposal.status === "pending" && <div className="organization-decisions">
                             <Button size="sm" variant="filled" disabled={busy} onClick={() => void decide(proposal, "accepted")}>{t("organization.accept")}</Button>
                             <Button size="sm" variant="outlined" disabled={busy} onClick={() => void decide(proposal, "rejected")}>{t("organization.reject")}</Button>
                             <Button size="sm" variant="text" disabled={busy} onClick={() => void decide(proposal, "skipped")}>{t("organization.skip")}</Button>
@@ -347,6 +436,11 @@ export default function OrganizationPanel(props: Props) {
                     </section>
                   );
                 })}
+                {(reviewing || TERMINAL_ORGANIZATION_STATUSES.has(active.status)) && (active.proposals?.length ?? 0) < proposalCount && (
+                  <Button disabled={busy} onClick={() => void loadMoreProposals()}>
+                    {t("audioList.loadMore")} ({active.proposals?.length ?? 0}/{proposalCount})
+                  </Button>
+                )}
               </>
             )}
           </div>

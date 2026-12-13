@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from ..logger import get_logger
 from ..models import AudioItem, LibraryRoot, ScanTask, now_iso
 from ..scanner import scan_library_root
+from ..task_runtime import request_cancel
 from .errors import ServiceError
 from .media_paths import absolute_media_path, resolve_media_selection
 from .task_state import get_active_scan_task, is_unique_constraint_error
@@ -222,25 +223,11 @@ def get_scan_task(session: Session, task_id: int) -> ScanTask:
 
 
 def cancel_scan_task(session: Session, task_id: int) -> ScanTask:
-    task = session.get(ScanTask, task_id)
+    task, changed = request_cancel(session, ScanTask, task_id)
     if not task:
         raise ServiceError(404, "Scan task not found")
-
-    if task.status in ["done", "failed", "canceled"]:
+    if not changed and task.status != "cancel_requested":
         raise ServiceError(400, "Scan task cannot be canceled")
-
-    if task.status == "cancel_requested":
-        return task
-
-    task.updated_at = now_iso()
-
-    if task.status == "running":
-        task.status = "cancel_requested"
-    else:
-        task.status = "canceled"
-        task.finished_at = now_iso()
-
-    session.add(task)
     session.commit()
     session.refresh(task)
 

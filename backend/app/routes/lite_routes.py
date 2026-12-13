@@ -7,7 +7,6 @@ from ..response_schemas import LiteUpdateResponse, OkResponse
 from ..services import lite_picker, lite_preferences, lite_updates
 from ..services.backup_service import active_task_counts
 from ..services.errors import ServiceError
-from ..services.whisper_component_service import whisper_install_active
 
 
 async def require_lite(request: Request) -> None:
@@ -66,7 +65,7 @@ def shutdown(
         raise ServiceError(404, "Lite service unavailable")
     if lite_picker.picker_busy():
         raise ServiceError(409, "Close the file dialog first", "lite.picker_busy")
-    if whisper_install_active() or any(active_task_counts(session, include_review=False)):
+    if any(active_task_counts(session, include_review=False)):
         raise ServiceError(409, "Finish or cancel active tasks first", "lite.active_tasks")
     if not check_only:
         background.add_task(stop)

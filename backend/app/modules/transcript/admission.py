@@ -1,12 +1,14 @@
 """Transcription admission shared by HTTP, batch, organization and Agent commands."""
 
+import hashlib
 import json
 from pathlib import Path
 
 from sqlmodel import Session
 
 from ...asr_config import (
-    ASR_PROVIDER_EXTERNAL,
+    check_asr_destination,
+    parse_task_input_payload,
     build_asr_task_payload,
     resolve_asr_task_config,
 )
@@ -16,14 +18,29 @@ from ...models import AITask, AudioItem, now_iso
 from ...services.errors import ServiceError
 from ...services.media_paths import path_within_configured_root, set_audio_availability
 from ...services.task_state import BUSY_AUDIO_TASK_STATUSES
-from ...services.whisper_component_service import is_whisper_companion_available
 from ...task_repository import get_active_task
 
 
 logger = get_logger(__name__)
 
 
-def validated_payload(session: Session, saved: dict | None = None) -> dict:
+def _fingerprint(config: dict) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def preview_upload(session: Session, task_id: int | None = None) -> dict:
+    saved = None
+    if task_id is not None:
+        task = session.get(AITask, task_id)
+        if not task or task.task_type != "transcribe":
+            raise ServiceError(404, "Transcription task not found")
+        saved = parse_task_input_payload(task.input_payload)
+    config = validated_payload(session, saved)["asr"]
+    return {**{k: config[k] for k in ("endpoint", "model_name", "chunking_enabled")},
+            "fingerprint": _fingerprint(config)}
+
+
+def validated_payload(session: Session, saved: dict | None = None, *, fingerprint: str | None = None) -> dict:
     """Retries keep their original provider configuration, including the endpoint."""
     try:
         payload = (
@@ -34,13 +51,11 @@ def validated_payload(session: Session, saved: dict | None = None) -> dict:
     except ValueError as error:
         raise ServiceError(400, str(error)) from error
     config = payload["asr"]
-    if config["provider"] == ASR_PROVIDER_EXTERNAL:
-        if ensure_asr_endpoint_allowed(session, config["endpoint"]):
-            logger.warning("Transcribe uses a non-local ASR endpoint")
-    elif not is_whisper_companion_available():
-        raise ServiceError(
-            409, "Whisper component is not installed. Install it from Settings > ASR."
-        )
+    if fingerprint is not None and fingerprint != _fingerprint(config):
+        raise ServiceError(409, "ASR settings changed. Preview again.", "asr.destination_changed")
+    check_asr_destination(session, config["endpoint"])
+    if ensure_asr_endpoint_allowed(session, config["endpoint"]):
+        logger.warning("Transcribe uses a non-local ASR endpoint")
     return payload
 
 

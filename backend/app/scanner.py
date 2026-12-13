@@ -4,6 +4,7 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .db import engine
+from .task_runtime import transition
 from .models import LibraryRoot, ScanTask, now_iso
 from .logger import get_logger
 from .services.errors import error_code_for_detail
@@ -27,26 +28,10 @@ def _update_scan_task(session: Session, task_id: Optional[int], **kwargs):
     if not task_id:
         return
 
-    task = session.get(ScanTask, task_id)
-    if not task:
-        return
-
-    next_status = kwargs.get("status")
-
-    # Do not let a stale worker overwrite a user cancel request back to running.
-    if next_status == "running" and task.status in {
-        "canceled",
-        "cancel_requested",
-        "done",
-        "failed",
-    }:
-        return
-
-    for key, value in kwargs.items():
-        setattr(task, key, value)
-
-    task.updated_at = now_iso()
-    session.add(task)
+    if not transition(session, ScanTask, task_id, ("pending", "running"), **kwargs):
+        if kwargs.get("status") in {"canceled", "done", "failed"}:
+            transition(session, ScanTask, task_id, ("cancel_requested",),
+                       status="canceled", finished_at=now_iso())
     session.commit()
 
 
@@ -316,13 +301,8 @@ def scan_library_root_task(root_id: int, scan_task_id: int):
         except Exception as e:
             logger.exception("Scan task failed root_id=%s task_id=%s", root_id, scan_task_id)
 
-            task = session.get(ScanTask, scan_task_id)
-            if task:
-                task.status = "failed"
-                task.error_message = str(e)
-                task.error_code = error_code_for_detail(str(e))
-                task.error_params = "{}"
-                task.finished_at = now_iso()
-                task.updated_at = now_iso()
-                session.add(task)
-                session.commit()
+            session.rollback()
+            _update_scan_task(
+                session, scan_task_id, status="failed", error_message=str(e),
+                error_code=error_code_for_detail(str(e)), error_params="{}", finished_at=now_iso(),
+            )

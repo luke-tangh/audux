@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
@@ -68,3 +69,41 @@ async def run_supervised_loop(
                 _update_state(name, consecutive_failures=0)
     finally:
         _update_state(name, running=False)
+
+
+class PersistentWorker:
+    """One supervised loop per queue, owned by the application lifespan."""
+
+    def __init__(self, name: str, interval: float) -> None:
+        self.name = name
+        self.interval = interval
+        self.task: asyncio.Task[None] | None = None
+
+    def start(
+        self,
+        iteration: Callable[[], Awaitable[None]],
+        recover: Callable[[], int] | None = None,
+    ) -> asyncio.Task[None]:
+        if self.task and not self.task.done():
+            return self.task
+        if recover:
+            try:
+                recover()
+            except Exception:
+                logger.exception("Worker recovery failed name=%s", self.name)
+        self.task = asyncio.create_task(
+            run_supervised_loop(self.name, iteration, poll_interval=self.interval),
+            name=self.name,
+        )
+        return self.task
+
+    async def stop(self) -> None:
+        task = self.task
+        if task is None:
+            return
+        if not task.cancelling():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        if self.task is task:
+            self.task = None

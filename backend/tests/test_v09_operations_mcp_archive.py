@@ -247,8 +247,8 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             }
 
         monkeypatch.setattr(agent_tasks.db, "engine", self.engine)
-        monkeypatch.setattr(agent_tasks, "probe_openai_compatible_capabilities", capabilities)
-        monkeypatch.setattr(agent_tasks, "call_openai_compatible_chat", complete)
+        monkeypatch.setattr("app.provider_runtime.probe_openai_compatible_capabilities", capabilities)
+        monkeypatch.setattr("app.provider_runtime.call_openai_compatible_chat", complete)
         with Session(self.engine) as session:
             assert agent_tasks.claim_next_pending_agent_run(session) is not None
         asyncio.run(agent_tasks.execute_agent_run(run["id"]))

@@ -1,6 +1,6 @@
 from sqlmodel import Session
 
-from app.models import AudioItem, AudioTag, Tag
+from app.models import AudioItem, AudioTag, Tag, Transcript
 from tests.api_test_support import ApiIntegrationTest
 
 
@@ -12,6 +12,7 @@ class TestStatisticsApi(ApiIntegrationTest):
         second = self.add_audio(library / "second.flac", root_id=root.id)
 
         with Session(self.engine) as session:
+            session.add(Transcript(audio_id=first.id, full_text="sample"))
             first_row = session.get(AudioItem, first.id)
             first_row.title_original = "First"
             first_row.author_original = "Author"

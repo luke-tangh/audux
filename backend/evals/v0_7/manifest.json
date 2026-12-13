@@ -67,6 +67,7 @@
     "recall_at_5": 1.0,
     "scope_leakage_count": 0,
     "citation_coverage": 1.0,
+    "playback_seek_rate": 1.0,
     "unsupported_answer_rate": 0.0
   },
   "unsupported_queries": [

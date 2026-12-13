@@ -10,7 +10,7 @@ capabilities, and breaking public-contract changes require a new major version.
 ## Supported platforms
 
 The desktop app and its update service are retired. [Switch to Lite manually](../user-guide/getting-started.md#switch-from-the-desktop-app-to-lite).
-Each platform builds the Lite ZIP and optional Whisper ZIP natively. Use a current browser.
+Each platform builds one Lite ZIP natively. Use a current browser.
 
 | Platform | Target | ZIP suffix |
 | --- | --- | --- |
@@ -33,8 +33,10 @@ and verify the ZIP checksum before replacing Lite. Historical releases retain th
 - Portable archives are `audux-archive` v1 bound to schema v6. Lite imports only the current format,
   first through dry-run and then transactionally into an empty library. Both the ZIP and its
   expanded JSON total are limited to 64 MiB on import and export.
-- Saved-view queries, agent-session exports, restore requests, and Whisper component manifests are
-  format v1 and remain strictly version-validated.
+- Saved-view queries, agent-session exports and restore requests retain format v1.
+- The 2.0 major release retires the companion manifest, installer and local inference. Only the
+  external ASR contract remains. Old local settings and task snapshots do not enable uploads.
+  See [migration steps](../user-guide/configuration.md#set-up-transcription).
 
 A future stable schema change must ship an explicit forward migration, verified pre-update
 snapshot, failure rollback, and migration regression tests. A build without a migration path can
@@ -59,7 +61,7 @@ validation, approval, and transaction boundaries.
 
 ## Degraded and unavailable behavior
 
-- Without a Whisper companion or ASR, only the corresponding local transcription task is disabled.
+- An unavailable or unconfigured ASR service blocks new transcription. Existing transcripts stay usable.
 - If the LLM is unavailable or lacks tool calling, agent runs fail or fall back to ordinary
   generation without affecting playback, manual metadata/tags/playlists, transcript browsing, FTS,
   backup, or export.

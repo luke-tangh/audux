@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DialogProvider } from "../components/dialog/UnifiedDialog";
 import "../i18n";
-import type { AudioItem, PaginatedAudioItems, Playlist, PlaylistDetail } from "../types";
+import type { AudioItem, PaginatedAudioItems, Playlist } from "../types";
 
 const apiMocks = vi.hoisted(() => ({
   health: vi.fn(),
@@ -17,7 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   taskStatuses: vi.fn(),
   listPlaylistItems: vi.fn(),
   getPlaylist: vi.fn(),
-  reorderPlaylistItems: vi.fn()
+  movePlaylistItem: vi.fn()
 }));
 
 vi.mock("../api", () => ({ api: apiMocks }));
@@ -74,7 +74,15 @@ describe("useLibraryController", () => {
       has_more: false,
       facets: { tags: [], roots: [] }
     });
-    apiMocks.reorderPlaylistItems.mockResolvedValue({ ok: true, count: 0 });
+    apiMocks.movePlaylistItem.mockResolvedValue({ ok: true, count: 0 });
+  });
+
+  it("still loads the library if playlist navigation fails", async () => {
+    const item = audioItem(1, "Available");
+    apiMocks.listPlaylists.mockRejectedValueOnce(new Error("Navigation unavailable"));
+    apiMocks.listAudioItems.mockResolvedValueOnce({ items: [item], total: 1, has_more: false });
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.audioItems).toEqual([item]));
   });
 
   it("refreshes the list for a new query without reloading navigation data", async () => {
@@ -151,7 +159,7 @@ describe("useLibraryController", () => {
     expect(result.current.loadingMore).toBe(false);
   });
 
-  it("does not let an old playlist detail replace the current reorder source", async () => {
+  it("ignores late playlist pages and moves a single member without requesting the full playlist", async () => {
     const playlistA: Playlist = {
       id: 10,
       name: "Playlist A",
@@ -164,57 +172,35 @@ describe("useLibraryController", () => {
     const a2 = { ...audioItem(12, "A2"), playlist_item_id: 102 };
     const b1 = { ...audioItem(21, "B1"), playlist_item_id: 201 };
     const b2 = { ...audioItem(22, "B2"), playlist_item_id: 202 };
-    const pendingA = deferred<PlaylistDetail>();
-    const detail = (playlist: Playlist, items: AudioItem[]): PlaylistDetail => ({
-      playlist,
-      items: items.map((item, index) => ({
-        playlist_item: {
-          id: item.playlist_item_id!,
-          playlist_id: playlist.id,
-          audio_id: item.id,
-          order_index: index,
-          created_at: "2026-08-25T00:00:00Z"
-        },
-        audio: item
-      }))
-    });
-
+    const pendingA = deferred<PaginatedAudioItems>();
     apiMocks.listPlaylists.mockResolvedValue([playlistA, playlistB]);
-    apiMocks.listPlaylistItems.mockImplementation((id: number) => Promise.resolve({
-      items: id === playlistA.id ? [a1, a2] : [b1, b2],
-      total: 2,
-      has_more: false,
-      facets: { tags: [], roots: [] }
-    }));
-    apiMocks.getPlaylist.mockImplementation((id: number) =>
-      id === playlistA.id ? pendingA.promise : Promise.resolve(detail(playlistB, [b1, b2]))
+    apiMocks.listPlaylistItems.mockImplementation((id: number) =>
+      id === playlistA.id ? pendingA.promise : Promise.resolve({
+        items: [b1, b2], total: 1000, has_more: true
+      })
     );
-    apiMocks.reorderPlaylistItems.mockResolvedValue({ ok: true, count: 2 });
 
     const { result } = renderHook(() => useLibraryController(), { wrapper });
     await waitFor(() => expect(result.current.initialized).toBe(true));
 
     act(() => result.current.openPlaylist(playlistA));
-    await waitFor(() => expect(apiMocks.getPlaylist).toHaveBeenCalledWith(
-      playlistA.id,
-      { include_disabled_roots: true }
+    await waitFor(() => expect(apiMocks.listPlaylistItems).toHaveBeenCalledWith(
+      playlistA.id, expect.objectContaining({ offset: 0 })
     ));
 
     act(() => result.current.openPlaylist(playlistB));
     await waitFor(() => expect(result.current.audioItems).toEqual([b1, b2]));
 
     await act(async () => {
-      pendingA.resolve(detail(playlistA, [a1, a2]));
+      pendingA.resolve({ items: [a1, a2], total: 2, offset: 0, limit: 120, has_more: false });
       await pendingA.promise;
     });
 
     await act(async () => {
       await result.current.movePlaylistItem(b1, "down");
     });
-    expect(apiMocks.reorderPlaylistItems).toHaveBeenCalledWith(
-      playlistB.id,
-      [202, 201]
-    );
+    expect(apiMocks.getPlaylist).not.toHaveBeenCalled();
+    expect(apiMocks.movePlaylistItem).toHaveBeenCalledWith(playlistB.id, 201, { direction: "down" });
   });
 
   it("polls only busy ids and keeps the second page and inspector on completion", async () => {

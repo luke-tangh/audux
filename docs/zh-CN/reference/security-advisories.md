@@ -8,7 +8,7 @@
 ## HTTPS 信任库与构建检查
 
 请使用 Python 3.12.16 及以上的 3.12.x 版本和 uv 0.13.6 及以上版本。更新 certifi 后，
-重新构建 Lite 和 Whisper。打包时会比对程序内置证书包与已安装的 certifi，并拒绝含有
+重新构建 Lite。打包时会比对程序内置证书包与已安装的 certifi，并拒绝含有
 emSign ECC Root CA - G3 指纹的证书包。详见 [Python 安全建议](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)
 和 [certifi 公告](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2)。
 

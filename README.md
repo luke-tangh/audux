@@ -17,7 +17,7 @@ The public v1.0.0 ZIPs also use `audux-lite-` names and lack v2 options such as
   incremental scans; diagnose missing files; and safely relink moved media.
 - **Playback and organization:** queues, playback speed, position history, tags, manual and smart
   playlists, saved views, explicit multi-selection, and batch organization.
-- **Trustworthy transcripts:** a local Whisper companion or external ASR, immutable revisions,
+- **Trustworthy transcripts:** a loopback or remote ASR API, immutable revisions,
   segment evidence anchors, chapters, quality issues, segment-level corrections, and TXT/JSON/SRT
   exports.
 - **Search and agents:** SQLite FTS5, playable citations, backend-enforced scopes, read-only Q&A,
@@ -83,11 +83,11 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
 | [English documentation](docs/en/README.md) | Task-oriented documentation index |
 | [Getting started](docs/en/user-guide/getting-started.md) | Distribution modes, first launch, and basic workflow |
 | [Review and migrate a library](docs/en/user-guide/workflows.md) | Transcript edits, Agent approval, organization, and archive import |
-| [AI, ASR, and MCP configuration](docs/en/user-guide/configuration.md) | Whisper, external ASR, LLMs, long-audio chunking, and MCP |
+| [AI, ASR, and MCP configuration](docs/en/user-guide/configuration.md) | External ASR, LLMs, long-audio chunking, and MCP |
 | [Data, backup, and security](docs/en/user-guide/data-and-security.md) | Data locations, backup and restore, archives, API, and privacy |
 | [v2 compatibility contract](docs/en/reference/compatibility.md) | Supported platforms, stable formats, providers, deprecation, and rollback |
 | [Development and testing](docs/en/contributing/development.md) | Architecture, dependencies, tests, and change validation |
-| [Build and release validation](docs/en/contributing/building.md) | Lite, optional Whisper, manifest signing and release builds |
+| [Build and release validation](docs/en/contributing/building.md) | Lite packaging, provenance and release builds |
 | [Troubleshooting](docs/en/user-guide/troubleshooting.md) | Tokens, backend startup, providers, indexes, and task recovery |
 | [Product roadmap](docs/en/project/roadmap.md) | Completed milestones, v2 boundaries, and candidate enhancements |
 | [v2 release checklist](docs/en/contributing/release-checklist.md) | Three-platform release and long-running validation |

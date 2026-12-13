@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from sqlalchemy import and_, case, func, or_
 from sqlmodel import Session, select
 
+from .audio_query import has_current_transcript
 from ..models import AudioItem, AudioTag, LibraryRoot, PlaybackEvent, Tag
 
 
@@ -73,7 +74,7 @@ def library_statistics(session: Session) -> tuple[dict, dict]:
         "total_play_count": int(summary[3] or 0),
     }
     coverage_counts = {
-        "transcript": _count_where(session, AudioItem.transcript_status == "done"),
+        "transcript": _count_where(session, has_current_transcript()),
         "description": _count_where(session, description.is_not(None)),
         "tags": tagged_items,
         "cover": _count_where(session, _nonempty(AudioItem.cover_path).is_not(None)),

@@ -1,10 +1,12 @@
+import json
 import logging
 import os
 import sqlite3
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 
-from sqlalchemy import URL, event, text
+from sqlalchemy import URL, event, func, select, text
 from sqlmodel import SQLModel, Session, create_engine
 
 from .time_utils import utc_now_iso
@@ -89,6 +91,12 @@ def _set_sqlite_pragma(dbapi_connection, connection_record):
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.close()
+
+
+def id_values(ids: Iterable[int]):
+    """A single SQLite bind for an arbitrary number of integer IDs."""
+    values = func.json_each(json.dumps(list(ids))).table_valued("value")
+    return select(values.c.value)
 
 
 def get_session():

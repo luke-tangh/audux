@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from ..logger import LOG_FILE, get_logger, read_log_file_redacted, read_log_tail
 from ..models import AudioItem, AudioTag, Tag
 from ..modules.retrieval.indexes import stage_index_refresh
-from ..search import search_audio_ids
+from ..search import ranked_audio_matches
 from .audio_query import (
     apply_enabled_roots_filter,
     audio_rows_with_tags_dicts,
@@ -27,22 +27,13 @@ def search_audio(
     q: str,
     include_disabled_roots: bool = False,
 ) -> list[dict]:
-    ids = search_audio_ids(session, q)
-    if not ids:
+    if not q.strip():
         return []
-
-    stmt = select(AudioItem).where(AudioItem.id.in_(ids))
-    stmt = apply_enabled_roots_filter(
-        stmt,
-        session,
-        include_disabled_roots=include_disabled_roots,
-    )
-
-    rows = session.exec(stmt).all()
-    row_dicts = audio_rows_with_tags_dicts(session, rows, search_query=q)
-    row_by_id = {row["id"]: row for row in row_dicts}
-
-    return [row_by_id[i] for i in ids if i in row_by_id]
+    matches = ranked_audio_matches(q)
+    stmt = select(AudioItem).join(matches, matches.c.audio_id == AudioItem.id)
+    stmt = apply_enabled_roots_filter(stmt, session, include_disabled_roots=include_disabled_roots)
+    rows = session.exec(stmt.order_by(matches.c.score, AudioItem.id)).all()
+    return audio_rows_with_tags_dicts(session, rows, search_query=q)
 
 
 def export_metadata_response(

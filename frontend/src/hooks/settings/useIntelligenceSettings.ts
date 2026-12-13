@@ -2,24 +2,18 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api, asrEndpointPrivacyWarning, endpointPrivacyWarning } from "../../api";
-import { useDialog } from "../../components/dialog/UnifiedDialog";
 import {
   DEFAULT_CASE_GLOSSARY,
   validCaseGlossary
 } from "../../components/settings/settingsUtils";
 import { localizedPrivacyWarning } from "../../i18n/errors";
-import type { ExternalAsrPreprocessingStatus, WhisperComponentStatus } from "../../types";
+import type { ExternalAsrPreprocessingStatus } from "../../types";
 import { useAutoSaveSection } from "../useAutoSaveSection";
 import type { ToastType } from "../useToast";
 
 type Setting = { key: string; value: string };
 
 type AsrForm = {
-  provider: string;
-  modelName: string;
-  device: string;
-  computeType: string;
-  beamSize: string;
   externalEndpoint: string;
   externalModelName: string;
   externalApiKey: string;
@@ -50,11 +44,6 @@ type LlmForm = {
 };
 
 const ASR_DEFAULTS: AsrForm = {
-  provider: "faster_whisper",
-  modelName: "small",
-  device: "cpu",
-  computeType: "int8",
-  beamSize: "5",
   externalEndpoint: "",
   externalModelName: "",
   externalApiKey: "",
@@ -118,7 +107,6 @@ export function useIntelligenceSettings({
   notify?: (message: string, type?: ToastType) => void;
 }) {
   const { t } = useTranslation();
-  const dialog = useDialog();
   const [asr, setAsr] = useState<AsrForm>(ASR_DEFAULTS);
   const [llm, setLlm] = useState<LlmForm>(LLM_DEFAULTS);
   const [loadVersion, setLoadVersion] = useState(0);
@@ -126,11 +114,18 @@ export function useIntelligenceSettings({
   const [llmTestResult, setLlmTestResult] = useState("");
   const [externalPreprocessing, setExternalPreprocessing] =
     useState<ExternalAsrPreprocessingStatus | null>(null);
-  const [whisperComponent, setWhisperComponent] =
-    useState<WhisperComponentStatus | null>(null);
+  const [asrTestResult, setAsrTestResult] = useState("");
+  const [testingAsr, setTestingAsr] = useState(false);
 
   function setAsrField<K extends keyof AsrForm>(key: K, value: AsrForm[K]) {
-    setAsr((current) => ({ ...current, [key]: value }));
+    setAsrTestResult("");
+    setAsr((current) => ({
+      ...current,
+      ...(key === "externalEndpoint" && current.externalEndpoint !== value
+        ? { externalAllowRemoteEndpoint: false, externalApiKey: "" }
+        : {}),
+      [key]: value
+    }));
   }
 
   function setLlmField<K extends keyof LlmForm>(key: K, value: LlmForm[K]) {
@@ -138,11 +133,9 @@ export function useIntelligenceSettings({
   }
 
   const asrValues: Record<string, string> = {
-    "asr.provider": asr.provider,
-    "asr.model_name": asr.modelName.trim(),
-    "asr.device": asr.device.trim(),
-    "asr.compute_type": asr.computeType.trim(),
-    "asr.beam_size": asr.beamSize.trim(),
+    "asr.provider": !asr.externalEndpoint.trim() ||
+      (asrEndpointPrivacyWarning(asr.externalEndpoint) && !asr.externalAllowRemoteEndpoint)
+      ? "disabled" : "external",
     "asr.external.endpoint": asr.externalEndpoint.trim(),
     "asr.external.model_name": asr.externalModelName.trim(),
     "asr.external.api_key": asr.externalApiKey,
@@ -172,28 +165,11 @@ export function useIntelligenceSettings({
   };
 
   function validateAsr(values: Record<string, string>): string | null {
-    if (values["asr.provider"] === "faster_whisper") {
-      const beamSize = Number(values["asr.beam_size"]);
-      return !values["asr.model_name"] ||
-        !values["asr.device"] ||
-        !values["asr.compute_type"] ||
-        !Number.isInteger(beamSize) ||
-        beamSize <= 0
-        ? t("settings.autoSave.asrLocalInvalid")
-        : null;
-    }
-
     const endpoint = values["asr.external.endpoint"];
-    if (!endpoint || !validHttpEndpoint(endpoint) || !values["asr.external.model_name"]) {
+    if (!endpoint && values["asr.provider"] === "disabled") return null;
+    if (!validHttpEndpoint(endpoint) || !values["asr.external.model_name"]) {
       return t("settings.autoSave.externalAsrRequired");
     }
-    if (
-      asrEndpointPrivacyWarning(endpoint) &&
-      values["asr.external.allow_remote_endpoint"] !== "true"
-    ) {
-      return t("settings.asr.allowRemoteRequired");
-    }
-
     const timeout = Number(values["asr.external.timeout"]);
     if (!Number.isInteger(timeout) || timeout <= 0) {
       return t("settings.autoSave.timeoutInvalid");
@@ -266,20 +242,14 @@ export function useIntelligenceSettings({
     try {
       await api.health();
       setBackendStatus("ok");
-      const [settingRows, component, preprocessing] = await Promise.all([
+      const [settingRows, preprocessing] = await Promise.all([
         api.listSettings(),
-        api.getWhisperComponentStatus(),
         api.getExternalAsrPreprocessingStatus()
       ]);
       const settings = new Map(
         (settingRows as Setting[]).map((setting) => [setting.key, setting.value])
       );
-      setAsr({
-        provider: settingValue(settings, "asr.provider", ASR_DEFAULTS.provider),
-        modelName: settingValue(settings, "asr.model_name", ASR_DEFAULTS.modelName),
-        device: settingValue(settings, "asr.device", ASR_DEFAULTS.device),
-        computeType: settingValue(settings, "asr.compute_type", ASR_DEFAULTS.computeType),
-        beamSize: settingValue(settings, "asr.beam_size", ASR_DEFAULTS.beamSize),
+      setAsr(!["external", "disabled"].includes(settings.get("asr.provider") || "") ? ASR_DEFAULTS : {
         externalEndpoint: settingValue(settings, "asr.external.endpoint", ""),
         externalModelName: settingValue(settings, "asr.external.model_name", ""),
         externalApiKey: settingValue(settings, "asr.external.api_key", ""),
@@ -307,7 +277,6 @@ export function useIntelligenceSettings({
         allowRemoteEndpoint: enabledSetting(settingValue(settings, "llm.allow_remote_endpoint", "")),
         outputLanguage: settingValue(settings, "ai.output_language", "auto")
       });
-      setWhisperComponent(component);
       setExternalPreprocessing(preprocessing);
       setLoadVersion((version) => version + 1);
     } catch (error) {
@@ -320,43 +289,23 @@ export function useIntelligenceSettings({
     void load();
   }, []);
 
-  async function refreshWhisperComponent() {
-    setWhisperComponent(await api.getWhisperComponentStatus());
-  }
-
-  async function installWhisperComponent() {
-    try {
-      setWhisperComponent(await api.installWhisperComponent());
-      notify?.(t("settings.asr.downloadStarted"), "info");
-    } catch (error) {
-      notify?.(error instanceof Error ? error.message : String(error), "error");
+  async function testAsr() {
+    if (testingAsr) return;
+    const invalid = asrValues["asr.provider"] === "disabled"
+      ? t("settings.asr.allowRemoteRequired") : validateAsr(asrValues);
+    if (invalid) {
+      setAsrTestResult(invalid);
+      return;
     }
-  }
-
-  async function cancelWhisperComponentInstall() {
+    setTestingAsr(true);
     try {
-      setWhisperComponent(await api.cancelWhisperComponentInstall());
-      notify?.(t("settings.asr.cancelRequested"), "info");
+      if (asrAutoSave.isDirty && !(await asrAutoSave.flush())) return;
+      const result = await api.testAsr();
+      setAsrTestResult(t(result.has_segments ? "settings.asr.probeSegments" : "settings.asr.probeText"));
     } catch (error) {
-      notify?.(error instanceof Error ? error.message : String(error), "error");
-    }
-  }
-
-  async function removeWhisperComponent() {
-    const ok = await dialog.confirm({
-      title: t("settings.asr.removeTitle"),
-      message: t("settings.asr.removeMessage"),
-      confirmLabel: t("settings.asr.removeComponent"),
-      cancelLabel: t("common.actions.cancel"),
-      tone: "danger",
-      destructive: true
-    });
-    if (!ok) return;
-    try {
-      setWhisperComponent(await api.removeWhisperComponent());
-      notify?.(t("settings.asr.removed"), "success");
-    } catch (error) {
-      notify?.(error instanceof Error ? error.message : String(error), "error");
+      setAsrTestResult(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTestingAsr(false);
     }
   }
 
@@ -432,14 +381,12 @@ export function useIntelligenceSettings({
     backendStatus,
     llmTestResult,
     externalPreprocessing,
-    whisperComponent,
     asrWarning: asrEndpointPrivacyWarning(asr.externalEndpoint),
     llmWarning: endpointPrivacyWarning(llm.endpoint),
     reload: load,
-    refreshWhisperComponent,
-    installWhisperComponent,
-    cancelWhisperComponentInstall,
-    removeWhisperComponent,
+    testAsr,
+    testingAsr,
+    asrTestResult,
     testLlm,
     discoverLlmModels
   };

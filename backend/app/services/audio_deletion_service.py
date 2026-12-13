@@ -44,17 +44,17 @@ def _ensure_audio_deletable(
 
     organization_reference = (
         session.exec(
-            select(OrganizationRunTarget.id).where(
+            select(OrganizationRunTarget.run_id).where(
                 OrganizationRunTarget.audio_id == audio_id
             )
         ).first()
         or session.exec(
-            select(OrganizationProposal.id).where(
+            select(OrganizationProposal.run_id).where(
                 OrganizationProposal.audio_id == audio_id
             )
         ).first()
         or session.exec(
-            select(OrganizationAuditEvent.id).where(
+            select(OrganizationAuditEvent.run_id).where(
                 OrganizationAuditEvent.audio_id == audio_id
             )
         ).first()
@@ -64,6 +64,7 @@ def _ensure_audio_deletable(
             409,
             "Audio is referenced by an organization run",
             code="organization.audio_referenced",
+            params={"run_id": organization_reference},
         )
 
 def _delete_transcript_graph(session: Session, audio_id: int) -> None:

@@ -1,3 +1,4 @@
+import { useSubmissionPreview } from "../useSubmissionPreview";
 import { api } from "../../api";
 import type { AudioItem } from "../../types";
 import { useDialog } from "../../components/dialog/UnifiedDialog";
@@ -37,6 +38,7 @@ export function useBatchTasks({
   refresh
 }: UseBatchTasksParams) {
   const dialog = useDialog();
+  const preview = useSubmissionPreview();
   const { t } = useTranslation();
 
   async function fetchAllCurrentAudioItemsForBatch(): Promise<AudioItem[]> {
@@ -92,21 +94,14 @@ export function useBatchTasks({
           ? t("batch.limitNote", { count: searchLimit || 200 })
           : "";
 
-      const ok = await dialog.confirm({
-        title: t("batch.transcribe.title"),
-        message: t("batch.transcribe.message", {
-          count: eligible.length,
-          skipped: skippedByClient ? t("batch.transcribe.skipped", { count: skippedByClient }) : "",
-          note: limitedNote
-        }),
-        confirmLabel: t("batch.transcribe.confirm"),
-        cancelLabel: t("common.actions.cancel"),
-        tone: "warning"
-      });
+      const fingerprint = await preview.upload(eligible.length, undefined, t("batch.transcribe.message", {
+        count: eligible.length,
+        skipped: skippedByClient ? t("batch.transcribe.skipped", { count: skippedByClient }) : "",
+        note: limitedNote
+      }));
+      if (!fingerprint) return;
 
-      if (!ok) return;
-
-      const result = await api.batchTranscribe(eligible.map((item) => item.id));
+      const result = await api.batchTranscribe(eligible.map((item) => item.id), fingerprint);
       const skippedTotal = skippedByClient + result.skipped;
       notify(t("batch.result", {
         created: result.created,

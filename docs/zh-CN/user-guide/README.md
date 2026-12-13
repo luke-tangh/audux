@@ -7,7 +7,7 @@
 建议按以下顺序阅读：
 
 1. [安装与快速上手](getting-started.md)：选择运行方式、启动应用并建立第一个资料库。
-2. [AI、ASR 与 MCP 配置](configuration.md)：配置 Whisper、外部 ASR、LLM、长音频切片和
+2. [AI、ASR 与 MCP 配置](configuration.md)：配置 外部 ASR、LLM、长音频切片和
    只读 MCP Server。
 3. [数据、备份与安全](data-and-security.md)：了解数据目录、备份恢复、归档、本地 API 和
    隐私边界。

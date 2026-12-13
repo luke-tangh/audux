@@ -330,8 +330,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             }
 
         monkeypatch.setattr(
-            task_handlers,
-            "transcribe_external_audio_chunked",
+            "app.provider_runtime.transcribe_external_audio_chunked",
             fake_chunked_transcription,
         )
 
@@ -414,8 +413,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             }
 
         monkeypatch.setattr(
-            task_handlers,
-            "transcribe_external_audio",
+            "app.provider_runtime.transcribe_external_audio",
             fake_external_transcription,
         )
 
@@ -487,8 +485,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             }
 
         monkeypatch.setattr(
-            task_handlers,
-            "transcribe_external_audio",
+            "app.provider_runtime.transcribe_external_audio",
             fake_external_transcription,
         )
 
@@ -552,7 +549,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 ]
             }
 
-        monkeypatch.setattr(task_handlers, "call_openai_compatible_chat", fake_chat)
+        monkeypatch.setattr("app.provider_runtime.call_openai_compatible_chat", fake_chat)
 
         await task_handlers.handle_analyze_task(snapshot)
 
@@ -590,7 +587,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
         async def fake_chat(**kwargs):
             return {"choices": [{"message": {"content": "not-json"}}]}
 
-        monkeypatch.setattr(task_handlers, "call_openai_compatible_chat", fake_chat)
+        monkeypatch.setattr("app.provider_runtime.call_openai_compatible_chat", fake_chat)
 
         with pytest.raises(ValueError, match="LLM response is not valid JSON"):
             await task_handlers.handle_analyze_task(snapshot)

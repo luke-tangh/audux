@@ -6,7 +6,6 @@ from sqlmodel import SQLModel, Session, create_engine
 
 from app.asr_config import (
     ASR_PROVIDER_EXTERNAL,
-    ASR_PROVIDER_FASTER_WHISPER,
     DEFAULT_CASE_GLOSSARY,
     build_asr_task_payload,
     get_external_asr_api_key,
@@ -151,17 +150,12 @@ class TestASRConfig:
                 }
             )
 
-    def test_normalizes_faster_whisper_defaults(self):
-        config = normalize_asr_task_config(
-            {
-                "provider": ASR_PROVIDER_FASTER_WHISPER,
-            }
-        )
-
-        assert config["model_name"] == "small"
-        assert config["device"] == "cpu"
-        assert config["compute_type"] == "int8"
-        assert config["beam_size"] == 5
+    def test_retired_and_missing_providers_never_fall_back(self, settings_session):
+        with pytest.raises(ValueError, match="Configure"):
+            build_asr_task_payload(settings_session)
+        for provider in ("faster_whisper", ""):
+            with pytest.raises(ValueError, match="retired"):
+                resolve_asr_task_config({"asr": {"provider": provider}})
 
     def test_external_config_requires_valid_endpoint(self):
         with pytest.raises(ValueError, match="valid http/https URL"):

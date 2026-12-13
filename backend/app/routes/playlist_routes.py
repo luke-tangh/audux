@@ -18,6 +18,7 @@ from ..schemas import (
     AudioSortMode,
     PlaylistCreate,
     PlaylistItemAdd,
+    PlaylistItemMove,
     PlaylistItemsReorder,
     PlaylistUpdate,
     SmartPlaylistCreate,
@@ -164,6 +165,14 @@ def reorder_playlist_items(
         playlist_id,
         payload.item_ids,
     )
+
+
+@router.patch("/playlists/{playlist_id}/items/{item_id}/position", response_model=OkResponse)
+def move_playlist_item(
+    playlist_id: int, item_id: int, payload: PlaylistItemMove,
+    session: Session = Depends(get_session),
+):
+    return playlist_service.move_playlist_item(session, playlist_id, item_id, payload)
 
 
 @router.delete(

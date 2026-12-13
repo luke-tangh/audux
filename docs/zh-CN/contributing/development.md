@@ -13,10 +13,26 @@ Audux Lite 在同一本机进程中提供 React 前端和 FastAPI 服务。跨�
 | `backend/app/routes/` | 薄 HTTP request / response 层 |
 | `backend/app/modules/` | 转录请求校验、限定范围的检索与事务内搜索索引更新 |
 | `backend/app/services/` | 可复用业务逻辑与安全边界 |
-| `backend/app/tasks.py` | 后台任务生命周期、取消与中断恢复 |
+| `backend/app/worker_supervisor.py` 和 `task_runtime.py` | 后台任务生命周期、带条件的状态更新和阻塞调用 |
+| `backend/app/tasks.py`、`agent_tasks.py` 和 `organization_tasks.py` | AI 与转写任务、Agent 运行和批量整理阶段 |
+| `backend/app/provider_runtime.py` | 模型适配、端点授权、能力检查与取消 |
 | `backend/tests/` | pytest 单元与 API 集成测试 |
 | `backend/run_browser_lite.py` | 本机监听、浏览器启动、退出和 MCP |
 | `backend/build_browser_lite.py` | Lite 可执行文件与 ZIP 打包 |
+
+## 后台任务与大型资料库
+
+在数据库事务外调用模型。每个阻塞批次独立使用一个数据库会话。写入前确认任务仍在运行、输入修订仍为当前版本。
+将结果、索引更新和完成状态一起提交。保留取消请求，直到执行任务的后台进程确认。取消重新转写后，旧修订仍可能可用。
+内容筛选使用 `has_current_transcript()`，进度显示使用任务状态。
+
+在 SQL 中关联带排名的搜索结果，再计数、排序和分页。通过 `PATCH /playlists/{playlist_id}/items/{item_id}/position`
+移动单个播放列表成员，指定方向或一个参照成员即可。原有的全量排序接口仍接受完整成员序列。
+
+轮询 `/agent/runs/{id}/status` 和 `/organization-runs/{id}/status` 查看进度。整理任务使用
+`?overview=true` 获取含失败目标和前 50 条建议的概览，后续通过 `/organization-runs/{id}/proposals`
+的 `limit` 和 `offset` 参数分页。默认详情仍保留完整审计记录。下方规模演练会检查 1 万个目标预检时的 SQL
+调用次数，以及 5 万条合成音频全部命中时的搜索结果。
 
 ## 安装依赖
 
@@ -24,15 +40,12 @@ Audux Lite 在同一本机进程中提供 React 前端和 FastAPI 服务。跨�
 # 仓库根目录：基础 backend 与测试依赖
 uv sync --locked --group test
 
-# 只有测试 faster-whisper 时才需要
-uv sync --locked --extra asr --group test
-
 # Frontend
 cd frontend
 npm ci
 ```
 
-受限环境中对 uv 命令设置 `UV_CACHE_DIR=/tmp/audux-uv-cache`。ASR 和 PyInstaller 完整环境
+受限环境中对 uv 命令设置 `UV_CACHE_DIR=/tmp/audux-uv-cache`。PyInstaller 完整环境
 较大，不应为无关修改安装。
 
 ## 开发服务器
@@ -65,11 +78,12 @@ CI 会检查生成文件是否与本地 OpenAPI 一致。
 uv audit --locked --preview-features audit-command
 uv run --locked --group test ruff check app tests *.py
 uv run --locked python generate_api_types.py --check
+uv run --locked python evals/v0_6/run_proposal_eval.py
 uv run --locked python evals/v0_7/run_retrieval_eval.py
 uv run --locked python evals/v0_7/scale_drill.py
 
 uv run --locked --group test mypy \
-  app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
+  app/worker_supervisor.py app/task_runtime.py app/provider_runtime.py app/db.py app/modules
 
 uv run --locked --group test python -m pytest tests
 
@@ -79,6 +93,7 @@ uv run --locked --group test python -m pytest tests \
   --cov-fail-under=70
 
 uv run --locked --group test coverage report --include='app/task_handlers.py' --fail-under=70
+uv run --locked --group test coverage report --include='app/provider_runtime.py' --fail-under=70
 uv run --locked --group test coverage report --include='app/task_heartbeat.py' --fail-under=60
 uv run --locked --group test coverage report --include='app/tasks.py' --fail-under=60
 uv run --locked --group test coverage report --include='app/agent_tasks.py' --fail-under=65
@@ -124,7 +139,7 @@ npm run test:visual
 | Frontend 样式 | typecheck、build；显著布局再跑 Playwright |
 | API 契约 | Backend tests + Frontend Vitest、typecheck、build |
 | 数据库、任务、安全、路径、Token | 聚焦回归测试 + 完整 backend coverage |
-| 打包和发布 | 在各目标系统[构建 Lite 与 Whisper](building.md)并校验两个 ZIP |
+| 打包和发布 | 在各目标系统[构建 Lite](building.md)并校验 ZIP |
 
 提交前运行 `git diff --check`。不要提交 `frontend/dist-lite/`、`frontend/node_modules/` 或 PyInstaller 的 `build/`、`dist/` 产物。
 

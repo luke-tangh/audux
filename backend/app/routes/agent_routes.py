@@ -9,6 +9,7 @@ from ..response_schemas import (
     AgentConversationResponse,
     AgentOperationPlanResponse,
     AgentRunResponse,
+    AgentRunStatusResponse,
     OkResponse,
 )
 from ..schemas import AgentConversationCreate, AgentConversationUpdate, AgentOperationApproval, AgentRunCreate
@@ -79,6 +80,11 @@ def create_run(conversation_id: int, payload: AgentRunCreate, session: Session =
 @router.get("/agent/runs/{run_id}", response_model=AgentRunResponse)
 def get_run(run_id: int, session: Session = Depends(get_session)):
     return agent_service.get_run(session, run_id)
+
+
+@router.get("/agent/runs/{run_id}/status", response_model=AgentRunStatusResponse)
+def get_run_status(run_id: int, session: Session = Depends(get_session)):
+    return agent_service.get_run_status(session, run_id)
 
 
 @router.post("/agent/runs/{run_id}/cancel", response_model=AgentRunResponse)

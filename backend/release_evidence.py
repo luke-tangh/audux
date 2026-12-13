@@ -78,7 +78,7 @@ def record() -> None:
     check_build(signed, "signed")
     lines = [
         f"## Lite acceptance for `{os.environ['GITHUB_SHA']}`",
-        f"Unsigned run {unsigned}, signed run {signed}. Smoke tests and recovery passed.",
+        f"Internal run {unsigned}, attested candidate {signed}. Smoke tests and recovery passed.",
         "",
         "| Platform | Lite min | MCP min | Peak MiB | Orphans | Failed tasks |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",

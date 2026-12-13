@@ -11,11 +11,6 @@ function renderTab(
   showAdvanced = false
 ) {
   const callbacks = {
-    onAsrProviderChange: vi.fn(),
-    onAsrModelNameChange: vi.fn(),
-    onAsrDeviceChange: vi.fn(),
-    onAsrComputeTypeChange: vi.fn(),
-    onAsrBeamSizeChange: vi.fn(),
     onExternalEndpointChange: vi.fn(),
     onExternalModelNameChange: vi.fn(),
     onExternalApiKeyChange: vi.fn(),
@@ -33,9 +28,9 @@ function renderTab(
     onExternalFormattingEnabledChange: vi.fn(),
     onExternalCaseGlossaryChange: vi.fn(),
     onResetExternalCaseGlossary: vi.fn(),
-    onInstallWhisperComponent: vi.fn(),
-    onCancelWhisperComponentInstall: vi.fn(),
-    onRemoveWhisperComponent: vi.fn(),
+    onTestAsr: vi.fn(),
+    testingAsr: false,
+    testResult: "",
     saveStatus: "idle" as const,
     saveError: null,
     onRetrySave: vi.fn(),
@@ -45,11 +40,6 @@ function renderTab(
   render(
     <LocaleProvider>
       <AsrSettingsTab
-        asrProvider="external"
-        asrModelName="small"
-        asrDevice="cpu"
-        asrComputeType="int8"
-        asrBeamSize="5"
         externalEndpoint="http://127.0.0.1:8025/v1"
         externalModelName="ark-asr"
         externalApiKey=""
@@ -79,7 +69,6 @@ function renderTab(
           missing: ffmpegAvailable ? [] : ["ffmpeg", "ffprobe"]
         }}
         externalWarning={null}
-        whisperComponent={null}
         {...callbacks}
       />
     </LocaleProvider>
@@ -121,7 +110,7 @@ describe("external ASR chunk settings", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: /选择转写方式|Choose a transcription setup/
+        name: /转写服务|Transcription service/
       })
     ).toBeInTheDocument();
   });

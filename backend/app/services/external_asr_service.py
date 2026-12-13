@@ -8,7 +8,7 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from ..asr_client import transcribe_external_audio
 from ..asr_config import (
@@ -400,6 +400,7 @@ def merge_chunk_results(
     formatting_enabled: bool = False,
     case_glossary: str = "",
 ) -> dict:
+    coarse_timestamps = False
     text_parts: list[str] = []
     text_separators: list[str] = []
     text_context = ""
@@ -517,6 +518,7 @@ def merge_chunk_results(
                     }
                 )
         elif text:
+            coarse_timestamps = True
             segments.append(
                 {
                     "segment_index": len(segments),
@@ -560,6 +562,7 @@ def merge_chunk_results(
         "model_name": model_name,
         "full_text": full_text,
         "segments": segments,
+        **({"quality_metrics": {"coarse_timestamps": True}} if coarse_timestamps else {}),
     }
 
 
@@ -581,6 +584,7 @@ async def transcribe_external_audio_chunked(
     formatting_enabled: bool,
     case_glossary: str,
     is_canceled: Callable[[], bool],
+    authorize_upload: Callable[[], Awaitable[str]] | None = None,
 ) -> dict:
     if chunk_concurrency < 1 or chunk_concurrency > 4:
         raise ValueError("chunk_concurrency must be between 1 and 4")
@@ -628,7 +632,7 @@ async def transcribe_external_audio_chunked(
             file_path=file_path,
             endpoint=endpoint,
             model_name=model_name,
-            api_key=api_key,
+            api_key=await authorize_upload() if authorize_upload else api_key,
             language=language,
             timestamp_policy=request_timestamp_policy,
             timeout=timeout,
@@ -652,7 +656,7 @@ async def transcribe_external_audio_chunked(
                 file_path=chunk_path,
                 endpoint=endpoint,
                 model_name=model_name,
-                api_key=api_key,
+                api_key=await authorize_upload() if authorize_upload else api_key,
                 language=language,
                 timestamp_policy=request_timestamp_policy,
                 timeout=timeout,
