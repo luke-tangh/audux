@@ -17,7 +17,7 @@ dependencies. Check that `VERSION`, Python and npm versions, lockfiles and the b
 
 - Run the Git index key scan, repository script tests, `uv audit --locked --preview-features audit-command`,
   Ruff, targeted mypy, `generate_api_types.py --check`, backend branch coverage (70% overall and
-  the six module thresholds), `run_retrieval_eval.py` and `scale_drill.py`.
+  the per-file thresholds in the development guide), `run_proposal_eval.py`, `run_retrieval_eval.py` and `scale_drill.py`.
 - Run `npm ci`, `npm audit`, typecheck, coverage, build and Chromium visual/accessibility tests
   in `frontend/`. Require the Windows and macOS Lite jobs. Run `git diff --check`.
 - Review the [advisory record](../reference/security-advisories.md) and full commit pins for Actions.
@@ -30,27 +30,22 @@ to its documentation home and the other language for that version. Record the re
 `main` SHA. Run **Internal Builds and Lite Release** twice from **that same main commit**.
 
 1. Use `signed_preflight=false` for the unsigned run. A topic-branch run is only exploratory.
-2. Use `signed_preflight=true` with the [release keys](building.md#whisper-companion). Save both
-   numeric Actions run IDs and download the signed candidate within 14 days. Neither run publishes.
+2. Use `signed_preflight=true` for the attested candidate. Save both numeric Actions IDs.
+   Download the candidate within 14 days. Neither run publishes.
 
-Check that the candidate contains exactly nine files.
-
-- One `audux-lite-<target>.zip` and one `audux-whisper-<target>.zip` for each of Linux x64,
-  Windows x64 and macOS Apple Silicon.
-- `whisper-components.json`, `whisper-components.json.sig` and `SHA256SUMS`.
-
-From the reviewed commit, set `candidate_dir` to the directory containing only those files,
-`release_sha` to the full reviewed commit SHA and `trusted_public_pem` to the independently
-trusted public PEM path. Use an authenticated GitHub CLI with `gh attestation verify` support.
+Require exactly four files, one `audux-lite-<target>.zip` each for Linux x64, Windows x64 and
+macOS Apple Silicon, plus `SHA256SUMS`. Set `candidate_dir` to the directory containing only
+these files and `release_sha` to the full reviewed commit SHA. Use an authenticated GitHub CLI
+with `gh attestation verify` support.
 
 ```bash
 uv run --locked python backend/release_artifacts.py verify \
   --input "$candidate_dir" --repo luke-tangh/audux \
-  --source-sha "$release_sha" --public-key "$trusted_public_pem"
+  --source-sha "$release_sha"
 ```
 
-This checks names, hashes, ZIP members, executable sizes/hashes, the Ed25519 signature and
-GitHub provenance for all nine files against the repository, workflow and source SHA.
+This checks names, hashes, ZIP members and GitHub provenance for all four files against the
+repository, workflow and source SHA.
 Each ZIP must contain only its executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`, all nonempty.
 For an offline checksum-only check use `python3 backend/release_artifacts.py checksums --input "$candidate_dir"`.
 Full verification is required before publication.
@@ -80,7 +75,6 @@ On every supported platform:
   Confirm that restart preserves the library, playback position, tags, playlists and settings.
 - Check Windows and macOS publisher warnings against the release notes. Removing the executable
   must preserve the data directory.
-
 - One executable prints a loopback URL and opens the production frontend.
 - If its default port is occupied, it chooses another and serves page, media, and API on one origin.
 - Choose a folder during onboarding and in Library settings, then an audio file in the File
@@ -92,7 +86,7 @@ On every supported platform:
   active tasks block snapshot creation and an idle library produces a verified snapshot.
   Rehearse shutdown, manual replacement and rollback with a temporary library.
 - `Ctrl+C` or terminal close stops the backend and releases the port.
-- Verify both installed and absent Whisper companion states.
+- Check startup without an ASR service and after upgrading from a local component.
 
 ## 4. Backup, restore, and rollback smoke tests
 
@@ -128,16 +122,11 @@ Using temporary schema-v6 data:
 ## 5. Backend lifecycle and providers
 
 - Occupy `8765`. Lite must choose another loopback port and release it on exit.
-- A lite package without a component explains the requirement and does not create a local ASR task.
-- Before publication, point `AUDUX_WHISPER_MANIFEST_URL` at the signed candidate's
-  `whisper-components.json` on a trusted HTTPS mirror or local loopback server. Keep its
-  signature and the three Whisper ZIPs in the same directory.
-  Download a companion from the manifest, verify the `.sig`, ZIP, and executable hashes,
-  install it, and complete local transcription.
-- Tamper independently with the manifest, signature, ZIP, executable, and declared size. Each
-  failure occurs before replacement; a modified installed executable cannot launch.
-- First-use model download writes to `models/faster-whisper/`; companion removal/reinstall preserves
-  the cache. Canceling local transcription terminates its companion process.
+- Verify unconfigured startup and that old local jobs never upload on restore or retry.
+- Test a loopback service offline, the explicit synthetic probe, text-only responses, segment
+  playback, cancellation, and remote refusal and consent. A changed endpoint must block retries.
+- Check transcription-only runs make no LLM calls and canceled reviews resume without a new request.
+- Exercise stale plan rejection, manual edit conflicts and confirmed history removal.
 - Complete external ASR against a mock multipart service and persist the transcript.
 - Confirm Silero VAD, ONNX Runtime CPU, FFmpeg, and ffprobe in Settings. Long audio cuts near
   non-speech; canceling during VAD terminates FFmpeg.
@@ -159,12 +148,11 @@ Using temporary schema-v6 data:
 - Run Lite and MCP for at least eight hours while testing suspend/resume, port
   conflicts, provider disconnects, 1,000+ item search, cancellation, agent recovery, and normal
   exit. Record peak memory, orphan processes, failed tasks, and recovery results.
-- Build and smoke-test on Linux, Windows, and macOS. Packages contain no debug placeholder; MCP and
-  optional Whisper components run on each target.
+- Build and smoke-test Lite and MCP on Linux, Windows and macOS. Check packages for debug placeholders.
 
 ## 7. Record acceptance and publish
 
-1. On the same `main` SHA, run **Record Lite release evidence**. Supply the unsigned and signed
+1. On the same `main` SHA, run **Record Lite release evidence**. Supply the internal and attested
    run IDs. For Linux x64, Windows x64 and macOS arm64 each enter five comma-separated integers
    in order, without spaces. Use Lite minutes, MCP minutes, peak MiB, orphan processes and failed
    tasks. Each runtime must reach 480 minutes, peak memory must be positive and no orphan may
@@ -175,8 +163,8 @@ Using temporary schema-v6 data:
    If `main` changes before recording, repeat the rehearsals and acceptance for the new commit.
 3. Only the designated tag maintainer should create the stable `v2.<minor>.<patch>` matching
    `VERSION` on the accepted commit in `main` history. The tag workflow requires a successful
-   evidence run for that SHA before signing. It rebuilds and verifies the assets, creates a
+   evidence run for that SHA before building the candidate. It rebuilds and verifies the assets, creates a
    draft, then checks the downloaded files against the verified `SHA256SUMS` before publishing.
-4. Download the nine public files into a fresh directory. Repeat section 2’s full verification
+4. Download the four public files into a fresh directory. Repeat section 2’s full verification
    command with that directory, then check notices and startup on all targets. Preserve the
    release record and follow the [compatibility contract](../reference/compatibility.md).

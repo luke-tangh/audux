@@ -41,20 +41,10 @@ uv run --locked python backend/run.py
 请使用兼容版本或匹配快照恢复，不要删除原数据库。Lite 的具体回滚步骤见
 [兼容性契约](../reference/compatibility.md#弃用备份与回滚)。
 
-## 本地 Whisper 不可用
+## 旧本地转写任务已停止
 
-Lite 用户应在“设置 → ASR”安装 Whisper companion。源码开发可执行：
-
-```bash
-uv sync --locked --extra asr
-```
-
-模型权重在首次使用时下载。离线环境需提前缓存模型或配置本地模型路径。
-
-如果安装状态显示 manifest 公钥、签名、大小或校验和错误，不要关闭验证。确认 Release 同时
-包含 `whisper-components.json` 与 `whisper-components.json.sig`，应用内置公钥与发布签名
-私钥属于同一密钥对，并重新下载未被代理或镜像修改的组件文件。
-
+Lite 2.0 已停用本地组件。请[配置 ASR 服务](configuration.md#外部-asr)，确认地址后新建任务。
+地址变更或撤销授权也会阻止外部任务重试。使用不依赖外网的本机服务并预先部署模型可离线转写。
 ## 外部 ASR 失败
 
 依次检查：

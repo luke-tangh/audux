@@ -3,6 +3,7 @@ from typing import Optional
 from sqlalchemy import and_, func, or_
 from sqlmodel import Session, select
 
+from ..db import id_values
 from ..models import (
     AudioItem,
     AudioTag,
@@ -11,7 +12,7 @@ from ..models import (
     Transcript,
     TranscriptSegment,
 )
-from ..search import search_audio_ids
+from ..search import ranked_audio_matches
 
 
 def audio_sort_clauses(sort: str):
@@ -60,13 +61,7 @@ def apply_enabled_roots_filter(
     if include_disabled_roots:
         return stmt
 
-    enabled_root_ids = session.exec(
-        select(LibraryRoot.id).where(LibraryRoot.is_enabled == True)
-    ).all()
-
-    if not enabled_root_ids:
-        return stmt.where(AudioItem.library_root_id == None)
-
+    enabled_root_ids = select(LibraryRoot.id).where(LibraryRoot.is_enabled.is_(True))
     return stmt.where(
         or_(
             AudioItem.library_root_id == None,
@@ -93,7 +88,7 @@ def tags_by_audio_id(session: Session, audio_ids: list[int]) -> dict[int, list[T
     rows = session.exec(
         select(AudioTag.audio_id, Tag)
         .join(Tag, AudioTag.tag_id == Tag.id)
-        .where(AudioTag.audio_id.in_(audio_ids))
+        .where(AudioTag.audio_id.in_(id_values(audio_ids)))
         .order_by(AudioTag.audio_id, Tag.name)
     ).all()
 
@@ -241,55 +236,29 @@ def _matching_transcript_segments_by_transcript_ids(
     if not conditions:
         return result
 
-    rows = session.exec(
-        select(TranscriptSegment)
-        .where(TranscriptSegment.transcript_id.in_(transcript_ids))
-        .where(and_(*conditions))
-        .order_by(TranscriptSegment.transcript_id, TranscriptSegment.segment_index)
-    ).all()
-
-    matching_by_transcript_id: dict[int, list[TranscriptSegment]] = {
-        transcript_id: [] for transcript_id in transcript_ids
-    }
-
-    for segment in rows:
-        transcript_id = int(segment.transcript_id)
-        bucket = matching_by_transcript_id.setdefault(transcript_id, [])
-
-        if len(bucket) >= per_transcript_limit:
-            continue
-
-        bucket.append(segment)
-
-    context_conditions = []
-    for transcript_id, matching_segments in matching_by_transcript_id.items():
-        context_indexes: set[int] = set()
-
-        for segment in matching_segments:
-            context_indexes.update(
-                {
-                    segment.segment_index - 1,
-                    segment.segment_index,
-                    segment.segment_index + 1,
-                }
-            )
-
-        if context_indexes:
-            context_conditions.append(
-                and_(
-                    TranscriptSegment.transcript_id == transcript_id,
-                    TranscriptSegment.segment_index.in_(context_indexes),
-                )
-            )
-
-    if not context_conditions:
-        return result
-
+    # Select the first few hits per revision before loading text, then include
+    # each neighboring segment once, even when multiple hits share a neighbor.
+    segment = TranscriptSegment
+    hits = (
+        select(
+            segment.transcript_id, segment.segment_index,
+            func.row_number().over(
+                partition_by=segment.transcript_id,
+                order_by=(segment.segment_index, segment.id),
+            ).label("position"),
+        )
+        .where(segment.transcript_id.in_(id_values(transcript_ids)), and_(*conditions))
+        .subquery()
+    )
     context_rows = session.exec(
-        select(TranscriptSegment)
-        .where(or_(*context_conditions))
-        .order_by(TranscriptSegment.transcript_id, TranscriptSegment.segment_index)
-    ).all()
+        select(segment)
+        .join(hits, and_(
+            segment.transcript_id == hits.c.transcript_id,
+            segment.segment_index.between(hits.c.segment_index - 1, hits.c.segment_index + 1),
+        ))
+        .where(hits.c.position <= per_transcript_limit)
+        .order_by(segment.transcript_id, segment.segment_index)
+    ).unique()
 
     for segment in context_rows:
         result.setdefault(int(segment.transcript_id), []).append(segment)
@@ -307,7 +276,7 @@ def _transcripts_and_segments_by_audio_ids(
 
     transcripts = session.exec(
         select(Transcript)
-        .where(Transcript.audio_id.in_(audio_ids))
+        .where(Transcript.audio_id.in_(id_values(audio_ids)))
         .where(Transcript.is_current.is_(True))
     ).all()
 
@@ -331,7 +300,7 @@ def _transcripts_and_segments_by_audio_ids(
         else:
             segments = session.exec(
                 select(TranscriptSegment)
-                .where(TranscriptSegment.transcript_id.in_(transcript_ids))
+                .where(TranscriptSegment.transcript_id.in_(id_values(transcript_ids)))
                 .order_by(TranscriptSegment.transcript_id, TranscriptSegment.segment_index)
             ).all()
 
@@ -521,10 +490,18 @@ def audio_rows_with_tags_dicts(
     return result
 
 
+def has_current_transcript():
+    return select(Transcript.id).where(
+        Transcript.audio_id == AudioItem.id,
+        Transcript.is_current.is_(True),
+        Transcript.status == "done",
+    ).exists()
+
+
 def build_audio_items_stmt(
     session: Session,
     q: Optional[str] = None,
-    search_ids: Optional[list[int]] = None,
+    matches=None,
     tag: Optional[str] = None,
     tag_ids: Optional[list[int]] = None,
     excluded_tag_ids: Optional[list[int]] = None,
@@ -550,11 +527,11 @@ def build_audio_items_stmt(
         stmt = stmt.where(AudioItem.library_root_id == library_root_id)
 
     if q:
-        ids = search_ids if search_ids is not None else search_audio_ids(session, q)
-        if not ids:
+        if not q.strip():
             return None
-
-        stmt = stmt.where(AudioItem.id.in_(ids))
+        if matches is None:
+            matches = ranked_audio_matches(q)
+        stmt = stmt.join(matches, matches.c.audio_id == AudioItem.id)
 
     if favorite is not None:
         stmt = stmt.where(AudioItem.is_favorite == favorite)
@@ -564,11 +541,9 @@ def build_audio_items_stmt(
 
     if transcript_status:
         stmt = stmt.where(AudioItem.transcript_status == transcript_status)
-    elif has_transcript is not None:
-        if has_transcript:
-            stmt = stmt.where(AudioItem.transcript_status == "done")
-        else:
-            stmt = stmt.where(AudioItem.transcript_status != "done")
+    if has_transcript is not None:
+        present = has_current_transcript()
+        stmt = stmt.where(present if has_transcript else ~present)
 
     if ai_status:
         stmt = stmt.where(AudioItem.ai_status == ai_status)

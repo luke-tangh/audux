@@ -48,38 +48,32 @@ async def lifespan(_: FastAPI):
     initialize_database_with_pending_restore()
     _get_or_create_local_api_token()
 
-    try:
-        recover_interrupted_scan_tasks()
-    except Exception:
-        logger.exception("Failed to recover interrupted scan tasks")
+    for name, recover in (
+        ("scan", recover_interrupted_scan_tasks),
+        ("health", lambda: recover_interrupted_health_tasks(engine)),
+        ("agent", lambda: recover_interrupted_agent_runs(engine)),
+        ("organization", lambda: recover_interrupted_runs(engine)),
+    ):
+        try:
+            recover()
+        except Exception:
+            logger.exception("Failed to recover interrupted tasks name=%s", name)
 
+    workers = (
+        (start_worker_once, stop_worker),
+        (start_agent_worker_once, stop_agent_worker),
+        (start_organization_worker_once, stop_organization_worker),
+    )
+    started = []
     try:
-        recover_interrupted_health_tasks(engine)
-    except Exception:
-        logger.exception("Failed to recover interrupted library health tasks")
-
-    try:
-        recover_interrupted_agent_runs(engine)
-    except Exception:
-        logger.exception("Failed to recover interrupted Agent runs")
-
-    try:
-        recover_interrupted_runs(engine)
-    except Exception:
-        logger.exception("Failed to recover interrupted organization runs")
-
-    start_worker_once()
-    start_agent_worker_once()
-    start_organization_worker_once()
-    logger.info("Audux backend started")
-    try:
+        for start, stop in workers:
+            start()
+            started.append(stop)
+        logger.info("Audux backend started")
         yield
     finally:
         results = await asyncio.gather(
-            stop_organization_worker(),
-            stop_agent_worker(),
-            stop_worker(),
-            return_exceptions=True,
+            *(stop() for stop in reversed(started)), return_exceptions=True,
         )
         for result in results:
             if isinstance(result, BaseException):

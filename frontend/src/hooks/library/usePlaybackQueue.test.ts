@@ -54,19 +54,17 @@ function audio(id: number): AudioItem {
 
 function useQueueHarness(initialItems: AudioItem[] = []) {
   const [audioItems, setAudioItems] = useState(initialItems);
-  const [playlistItems, setPlaylistItemsRaw] = useState(initialItems);
   const [selected, setSelected] = useState<AudioItem | null>(null);
   const queue = usePlaybackQueue({
     audioItems,
     setAudioItems,
-    setPlaylistItemsRaw,
     setSelected,
     ensureBackendReady: mocks.ensureBackendReady,
     validationToken: 0,
     notify: mocks.notify
   });
 
-  return { ...queue, audioItems, playlistItems, selected };
+  return { ...queue, audioItems, selected };
 }
 
 describe("usePlaybackQueue", () => {
@@ -183,7 +181,6 @@ describe("usePlaybackQueue", () => {
 
     const changedItems = [
       result.current.audioItems[1],
-      result.current.playlistItems[1],
       result.current.playbackQueue[1],
       result.current.selected,
       result.current.playing

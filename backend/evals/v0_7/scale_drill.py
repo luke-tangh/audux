@@ -1,5 +1,6 @@
-"""Exercise v0.7 retrieval, Agent cancellation and playback lookup with 10k items."""
+"""Exercise v0.7 retrieval, Agent cancellation and playback lookup with 10k items and broad search at 50k."""
 
+import asyncio
 import json
 import os
 import sys
@@ -17,9 +18,12 @@ def main() -> None:
     tracemalloc.start()
 
     try:
+        from sqlalchemy import event, insert
         from sqlmodel import Session
 
-        from app import db
+        from app import db, organization_tasks
+        from app.schemas import OrganizationRunCreate
+        from app.services import audio_service, organization_run_service
         from app.models import AudioItem
         from app.modules.retrieval.indexes import stage_index_refresh
         from app.schemas import AgentConversationCreate, AgentRunCreate, AgentScope
@@ -109,6 +113,44 @@ def main() -> None:
         assert cancel_ms < 500
         assert playback_lookup_ms < 500
         assert database_bytes < 128 * 1024 * 1024
+        tracemalloc.stop()
+        with Session(db.engine) as session:
+            run = organization_run_service.create_run(session, OrganizationRunCreate(), overview=True)
+            assert run["target_count"] == item_count
+            assert organization_tasks.claim_next_pending_run(session).id == run["id"]
+
+        queries = 0
+
+        def count_sql(*args):
+            nonlocal queries
+            queries += 1
+
+        event.listen(db.engine, "before_cursor_execute", count_sql)
+        started = time.perf_counter()
+        try:
+            asyncio.run(organization_tasks._run_preflight_stage(run["id"]))
+        finally:
+            event.remove(db.engine, "before_cursor_execute", count_sql)
+        metrics["preflight_10k_ms"] = round((time.perf_counter() - started) * 1000, 3)
+        metrics["preflight_sql_calls"] = queries
+        assert queries < 500
+        with Session(db.engine) as session:
+            status = organization_run_service.get_run_status(session, run["id"])
+            assert status["steps"][0]["processed_count"] == item_count
+            metrics["organization_status_bytes"] = len(json.dumps(status).encode())
+            assert metrics["organization_status_bytes"] < 8192
+            for start in range(item_count, 50_000, 1000):
+                session.execute(insert(AudioItem), [
+                    dict(file_path=str(runtime_path / "library" / f"audio-{i}.mp3"),
+                         file_name=f"audio-{i}.mp3", title_original=f"Scale item needle{i}")
+                    for i in range(start, start + 1000)
+                ])
+            stage_index_refresh(session, range(item_count + 1, 50_001))
+            session.commit()
+            started = time.perf_counter()
+            page = audio_service.list_audio_items(session, q="Scale", limit=120)
+            metrics["broad_search_50k_ms"] = round((time.perf_counter() - started) * 1000, 3)
+            assert page["total"] == 50_000 and len(page["items"]) == 120
         print(json.dumps(metrics, ensure_ascii=False, indent=2))
     finally:
         tracemalloc.stop()

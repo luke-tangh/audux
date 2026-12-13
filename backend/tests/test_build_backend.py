@@ -6,10 +6,7 @@ import certifi
 from app.platform_target import target_triple
 import build_support
 import build_browser_lite
-import build_whisper_companion
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 class TestBuildBackend:
@@ -34,28 +31,6 @@ class TestBuildBackend:
 
         with pytest.raises(RuntimeError, match="Apple Silicon only"):
             target_triple()
-
-    def test_public_release_requires_whisper_manifest_key(self, monkeypatch):
-        monkeypatch.delenv(build_support.WHISPER_PUBLIC_KEY_ENV, raising=False)
-        monkeypatch.setenv(build_support.REQUIRE_WHISPER_SIGNATURE_ENV, "1")
-
-        with pytest.raises(RuntimeError, match=build_support.WHISPER_PUBLIC_KEY_ENV):
-            build_support.prepare_whisper_manifest_public_key()
-
-    def test_whisper_manifest_key_is_validated_and_normalized(
-        self, monkeypatch, tmp_path
-    ):
-        private_key = Ed25519PrivateKey.generate()
-        public_pem = private_key.public_key().public_bytes(
-            serialization.Encoding.PEM,
-            serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        output = tmp_path / "whisper.pem"
-        monkeypatch.setenv(build_support.WHISPER_PUBLIC_KEY_ENV, public_pem.decode())
-        monkeypatch.setattr(build_support, "WHISPER_PUBLIC_KEY_PATH", output)
-
-        assert build_support.prepare_whisper_manifest_public_key() == output
-        assert output.read_bytes() == public_pem
 
     def test_command_collects_dynamic_app_imports(self):
         command = build_browser_lite.build_command("audux-lite")
@@ -90,27 +65,16 @@ class TestBuildBackend:
             "av",
         }
 
-    def test_lite_embeds_release_trust_and_notice_assets(self, tmp_path):
-        public_key = tmp_path / "whisper.pem"
+    def test_lite_embeds_release_notice_assets(self, tmp_path):
         notices = tmp_path / "THIRD_PARTY_NOTICES.txt"
         command = build_browser_lite.build_command(
             "audux-lite",
-            whisper_public_key=public_key,
             release_notices=notices,
         )
 
-        assert f"{public_key}{build_support.os.pathsep}app/assets" in command
         assert (
             f"{notices}{build_support.os.pathsep}app/assets/licenses" in command
         )
-
-    def test_whisper_companion_collects_asr_runtime(self):
-        command = build_whisper_companion.build_command("audux-whisper")
-
-        assert "--onefile" in command
-        assert "faster_whisper" in command
-        assert "ctranslate2" in command
-        assert command[-1] == "run_whisper_companion.py"
 
     def test_browser_lite_embeds_frontend_and_excludes_asr(self):
         command = build_browser_lite.build_command("audux-lite")

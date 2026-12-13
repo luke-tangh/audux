@@ -23,6 +23,7 @@ import type {
   Tag,
   TagMergeResult
 } from "../types";
+import type { PlaylistItemMove } from "./generated";
 import type { ApiContext } from "./context";
 
 function audioListQueryString(params?: AudioListQuery): string {
@@ -285,6 +286,11 @@ export function createLibraryApi(context: ApiContext) {
     removePlaylistItem: (playlistId: number, playlistItemId: number) =>
       request<{ ok: boolean }>(`/playlists/${playlistId}/items/${playlistItemId}`, {
         method: "DELETE"
+      }),
+    movePlaylistItem: (playlistId: number, itemId: number, move: PlaylistItemMove) =>
+      request<{ ok: boolean }>(`/playlists/${playlistId}/items/${itemId}/position`, {
+        method: "PATCH",
+        body: JSON.stringify(move)
       }),
     reorderPlaylistItems: (playlistId: number, itemIds: number[]) =>
       request<{ ok: boolean; count: number }>(`/playlists/${playlistId}/items/reorder`, {

@@ -61,7 +61,7 @@ async def call_openai_compatible_chat(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    payload = {
+    payload: dict[str, object] = {
         "model": model_name,
         "messages": messages,
     }

@@ -8,7 +8,6 @@ from ..models import (
     OrganizationRun,
     ScanTask,
 )
-from .whisper_component_service import get_whisper_component_status
 
 
 ACTIVE_STATUSES = {
@@ -16,8 +15,6 @@ ACTIVE_STATUSES = {
     "running",
     "awaiting_review",
     "cancel_requested",
-    "downloading",
-    "installing",
 }
 FAILED_STATUSES = {"failed", "canceled", "interrupted"}
 
@@ -155,30 +152,6 @@ def list_activities(session: Session, limit: int = 40) -> dict:
             "updated_at": run.updated_at,
             "can_cancel": run.status in {"pending", "running", "awaiting_review"},
             "can_retry": run.status in {"failed", "canceled", "interrupted"},
-        })
-
-    component = get_whisper_component_status()
-    if component["status"] in {"downloading", "installing", "failed"}:
-        total_bytes = int(component.get("total_bytes") or 0)
-        downloaded_bytes = int(component.get("downloaded_bytes") or 0)
-        items.append({
-            "id": "component:whisper",
-            "source": "component",
-            "source_id": None,
-            "kind": "whisper_component",
-            "status": component["status"],
-            "title": "Whisper component",
-            "detail": {"target": component.get("target")},
-            "current": downloaded_bytes,
-            "total": total_bytes or None,
-            "progress": _progress(downloaded_bytes, total_bytes),
-            "error_message": component.get("error_message"),
-            "error_code": None,
-            "error_params": None,
-            "created_at": None,
-            "updated_at": None,
-            "can_cancel": component["status"] in {"downloading", "installing"},
-            "can_retry": component["status"] == "failed",
         })
 
     items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)

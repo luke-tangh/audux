@@ -46,15 +46,12 @@ ERROR_CODE_BY_DETAIL = {
     "Analyze task is already pending, running or canceling": "ai.task_active",
     "LLM endpoint or model_name is not configured": "ai.not_configured",
     "endpoint and model_name are required": "ai.endpoint_model_required",
+    "Local transcription retired. Configure an ASR service and create a new task.": "asr.retired",
+    "Configure a transcription service in Settings > ASR before starting a new task.": "asr.unconfigured",
     "Task not found": "task.not_found",
     "Only failed/canceled task can be retried": "task.cannot_retry",
     "Another task is already active": "task.active",
     "Task cannot be canceled": "task.cannot_cancel",
-    "Whisper component is not installed. Install it from Settings > ASR.": "asr.component_missing",
-    "Whisper component installation is already running": "asr.install_active",
-    "Whisper component installation is not running": "asr.install_inactive",
-    "Cancel the Whisper component installation first": "asr.cancel_install_first",
-    "Whisper component is in use by an active task": "asr.component_in_use",
     "Log file not found": "logs.not_found",
     "is_favorite is required": "batch.favorite_required",
     "Unsupported batch organization action": "batch.unsupported_action",
@@ -66,8 +63,6 @@ def error_code_for_detail(detail: str) -> str:
         return "transcript.segment_not_found"
     if detail.startswith("Tags not found:"):
         return "tag.not_found"
-    if detail.startswith("Unsupported Whisper component platform:"):
-        return "asr.unsupported_platform"
     return ERROR_CODE_BY_DETAIL.get(detail, "common.request_failed")
 
 

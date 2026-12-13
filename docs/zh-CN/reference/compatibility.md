@@ -8,7 +8,7 @@
 ## 支持平台
 
 旧桌面版和应用内更新已经停止支持，请[手动切换到 Lite](../user-guide/getting-started.md#从旧桌面版切换到-lite)。
-各平台分别构建 Lite ZIP 和可选的 Whisper ZIP。使用时需要本机浏览器。
+各平台分别构建一份 Lite ZIP。使用时需要本机浏览器。
 
 | 平台 | 目标 | ZIP 文件名后缀 |
 | --- | --- | --- |
@@ -28,8 +28,9 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
   快照校验还会运行 SQLite `PRAGMA quick_check`。
 - 可移植归档格式为 `audux-archive` v1，并绑定数据库 schema v6。Lite 只导入当前格式，
   先 dry-run，再只向空资料库事务导入。导入导出时 ZIP 和解压后的 JSON 总量各限 64 MiB。
-- 保存视图查询、Agent 会话导出、恢复请求和 Whisper component manifest 当前均为格式
-  v1；各入口继续严格校验版本。
+- 保存视图查询、Agent 会话导出和恢复请求保持 v1，严格校验版本。
+- 2.0 主版本停用本地组件清单、安装器和推理，仅保留外部 ASR 契约。旧本地设置和任务快照不会
+  开启上传。详见[迁移步骤](../user-guide/configuration.md#配置转写服务)。
 
 未来若稳定版需要改变数据库 schema，发布物必须同时包含显式向前迁移、经校验的更新前
 快照、失败回滚和迁移回归测试。没有迁移路径的构建只能安全拒绝，不能猜测或原地修补用户
@@ -51,7 +52,7 @@ Windows 暂无 Authenticode 签名，macOS 暂无 Developer ID 签名和公证�
 
 ## 降级与不可用行为
 
-- 未安装 Whisper companion 或 ASR 不可用时，只禁用对应本地转写任务。
+- ASR 服务未配置或不可用时，无法发起新转写。已有转写仍可使用。
 - LLM 不可用或不支持 tool calling 时，Agent 运行会失败或降级为普通生成，不影响播放、
   手工 metadata/Tag/Playlist、Transcript 浏览、FTS 搜索、备份和导出。
 - 分段检索使用 SQLite FTS5。只有显式请求 `hybrid` 时才返回

@@ -495,7 +495,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
                 }]
             }
 
-        monkeypatch.setattr(organization_tasks, "call_openai_compatible_chat", fake_chat)
+        monkeypatch.setattr("app.provider_runtime.call_openai_compatible_chat", fake_chat)
         with Session(self.engine) as session:
             claimed = organization_tasks.claim_next_pending_run(session)
             assert claimed.id == run["id"]

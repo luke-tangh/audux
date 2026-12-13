@@ -82,7 +82,6 @@ type MockState = {
   mutations: Mutation[];
   batchErrors: Array<{ audio_id: number; error: string }>;
   transcriptConflictOnce: boolean;
-  whisperStatus: "not_installed" | "downloading" | "installed";
   backups: Array<{
     id: string;
     name: string;
@@ -203,7 +202,6 @@ function createMockState(): MockState {
     mutations: [],
     batchErrors: [],
     transcriptConflictOnce: false,
-    whisperStatus: "not_installed",
     backups: [],
     pendingRestore: null,
     healthMissing: true
@@ -493,23 +491,6 @@ async function mockManagementApi(page: Page, state: MockState) {
       return;
     }
 
-    if (method === "GET" && url.pathname === "/asr/whisper-component") {
-      await route.fulfill({
-        json: {
-          status: state.whisperStatus,
-          available: state.whisperStatus === "installed",
-          source: state.whisperStatus === "installed" ? "component" : null,
-          app_version: "0.5.0-beta.1",
-          target: "x86_64-unknown-linux-gnu",
-          downloaded_bytes: state.whisperStatus === "downloading" ? 1024 : 0,
-          total_bytes: state.whisperStatus === "downloading" ? 4096 : null,
-          error_message: null
-        },
-        headers
-      });
-      return;
-    }
-
     if (method === "GET" && url.pathname === "/asr/external-preprocessing") {
       await route.fulfill({
         json: {
@@ -517,25 +498,6 @@ async function mockManagementApi(page: Page, state: MockState) {
           ffmpeg_available: true,
           ffprobe_available: true,
           missing: []
-        },
-        headers
-      });
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/asr/whisper-component/install") {
-      state.mutations.push({ method, path: url.pathname, body: null });
-      state.whisperStatus = "downloading";
-      await route.fulfill({
-        json: {
-          status: "downloading",
-          available: false,
-          source: null,
-          app_version: "0.5.0-beta.1",
-          target: "x86_64-unknown-linux-gnu",
-          downloaded_bytes: 0,
-          total_bytes: null,
-          error_message: null
         },
         headers
       });
@@ -1389,7 +1351,7 @@ test.describe("v0.5 management workflows", () => {
     });
   });
 
-  test("offers the optional Whisper component download from ASR settings", async ({
+  test("keeps transcription unconfigured until an external service is selected", async ({
     page
   }) => {
     const state = createMockState();
@@ -1397,16 +1359,9 @@ test.describe("v0.5 management workflows", () => {
     await openSettings(page);
     await page.getByRole("button", { name: "ASR" }).click();
 
-    await expect(page.getByText("未安装", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "下载并安装" }).click();
-
-    await expect(page.getByText("正在下载", { exact: true })).toBeVisible();
-    await expect(page.getByRole("progressbar", { name: "Whisper 组件下载进度" })).toBeVisible();
-    expect(state.mutations).toContainEqual({
-      method: "POST",
-      path: "/asr/whisper-component/install",
-      body: null
-    });
+    await expect(page.getByText(/未配置转写服务/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /合成音测试连接/ })).toBeDisabled();
+    expect(state.mutations).toHaveLength(0);
   });
 
   test("auto-saves changed settings before leaving the settings page", async ({

@@ -201,7 +201,6 @@ export type SafeRelinkCandidates = Wire.SafeRelinkCandidatesResponse;
 
 export type SafeRelinkPreview = Wire.SafeRelinkPreviewResponse;
 
-export type WhisperComponentStatus = Wire.WhisperComponentResponse;
 
 export type ExternalAsrPreprocessingStatus = Wire.ExternalPreprocessingResponse;
 

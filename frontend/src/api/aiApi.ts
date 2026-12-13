@@ -1,4 +1,4 @@
-import type { AudioTaskStatusResponse } from "./generated";
+import type { AsrUploadPreview, AudioTaskStatusResponse } from "./generated";
 import type {
   AITask,
   BatchOrganizationPayload,
@@ -17,7 +17,9 @@ export function createAiApi(context: ApiContext) {
   const { request, appendAccessToken, getApiBase } = context;
 
   return {
-    transcribe: (audioId: number) => request<AITask>(`/audio-items/${audioId}/transcribe`, {
+    previewUpload: (taskId?: number) =>
+      request<AsrUploadPreview>(taskId ? `/asr/preview?task_id=${taskId}` : "/asr/preview"),
+    transcribe: (audioId: number, fingerprint: string) => request<AITask>(`/audio-items/${audioId}/transcribe?fingerprint=${fingerprint}`, {
       method: "POST"
     }),
     analyze: (audioId: number) => request<AITask>(`/audio-items/${audioId}/analyze`, {
@@ -27,8 +29,8 @@ export function createAiApi(context: ApiContext) {
       "/audio-items/batch/task-status",
       { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
     ),
-    batchTranscribe: (audioIds: number[]) => request<BatchTaskResult>(
-      "/audio-items/batch/transcribe",
+    batchTranscribe: (audioIds: number[], fingerprint: string) => request<BatchTaskResult>(
+      `/audio-items/batch/transcribe?fingerprint=${fingerprint}`,
       { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
     ),
     batchAnalyze: (audioIds: number[]) => request<BatchTaskResult>(

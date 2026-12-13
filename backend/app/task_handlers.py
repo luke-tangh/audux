@@ -1,128 +1,58 @@
+import hashlib
 import json
-from collections.abc import Callable
-from typing import Optional
 
 from sqlmodel import Session, select
 
 from . import db
-from .ai_client import call_openai_compatible_chat, get_ai_message_content, parse_ai_json_content
-from .asr_client import transcribe_external_audio
-from .asr_config import ASR_PROVIDER_EXTERNAL, get_external_asr_api_key, resolve_asr_task_config
-from .local_security import ensure_asr_endpoint_allowed, ensure_llm_endpoint_allowed
-from .logger import get_logger
-from .models import AITask, AudioItem, Transcript, TranscriptSegment, now_iso
+from .ai_client import get_ai_message_content, parse_ai_json_content
+from .asr_config import resolve_asr_task_config
+from .models import AITask, AudioItem, Transcript, now_iso
 from .modules.retrieval.indexes import stage_index_refresh
-from .settings_reader import get_setting, get_setting_float, get_setting_int
-from .task_heartbeat import run_with_task_heartbeat as _run_with_task_heartbeat
-from .task_repository import TaskCanceled, TaskSnapshot, _is_task_canceled_by_id, is_task_canceled, complete_task
 from .modules.transcript.admission import checked_media_path
+from .provider_runtime import ChatProvider, transcription_provider
+from .providers import ChatCompletionProvider
 from .services.errors import ServiceError
-from .services.external_asr_service import ExternalAsrCanceled, transcribe_external_audio_chunked
-from .services.transcript_format_service import format_transcription_result
 from .services.transcript_service import create_transcript_revision
-from .services.whisper_component_service import WhisperCompanionCanceled, transcribe_with_whisper_companion
+from .settings_reader import get_setting
+from .task_heartbeat import run_with_task_heartbeat as _run_with_task_heartbeat
+from .task_repository import (
+    TaskCanceled,
+    TaskSnapshot,
+    _is_task_canceled_by_id,
+    complete_task,
+)
+from .task_runtime import run_blocking, transition
 
 
-logger = get_logger(__name__)
+def _running_audio(session: Session, task: TaskSnapshot) -> AudioItem:
+    if not transition(session, AITask, task.id, ("running",)):
+        raise TaskCanceled()
+    audio = session.get(AudioItem, task.audio_id)
+    if not audio:
+        raise ValueError("Audio not found")
+    return audio
+
+
+def _prepare_transcription(task: TaskSnapshot) -> str:
+    with Session(db.engine) as session, session.begin():
+        audio = _running_audio(session, task)
+        path = checked_media_path(session, audio)
+        audio.transcript_status = "running"
+        audio.updated_at = now_iso()
+        return str(path)
 
 
 async def handle_transcribe_task(task: TaskSnapshot):
-    task_id = task.id
-    audio_id = task.audio_id
+    file_path = await run_blocking(_prepare_transcription, task)
+    config = resolve_asr_task_config(task.input_payload)
+    provider = transcription_provider(config, lambda: _is_task_canceled_by_id(task.id))
+    result = await _run_with_task_heartbeat(task.id, provider.transcribe(file_path, config=config))
+    await run_blocking(_publish_transcript, task, config, result)
 
-    with Session(db.engine) as session:
-        if is_task_canceled(session, task_id):
-            raise TaskCanceled()
 
-        audio = session.get(AudioItem, audio_id)
-        if not audio:
-            raise ValueError("Audio not found")
-
-        file_path = str(checked_media_path(session, audio))
-
-        asr_config = resolve_asr_task_config(task.input_payload)
-        external_api_key = ""
-
-        if asr_config["provider"] == ASR_PROVIDER_EXTERNAL:
-            external_api_key = get_external_asr_api_key(session)
-            privacy_warning = _ensure_asr_endpoint_allowed_for_worker(
-                session,
-                asr_config["endpoint"],
-            )
-            if privacy_warning:
-                logger.warning(
-                    "Transcribe task uses non-local ASR endpoint: %s",
-                    asr_config["endpoint"],
-                )
-
-        audio.transcript_status = "running"
-        audio.updated_at = now_iso()
-        session.add(audio)
-        session.commit()
-
-    if asr_config["provider"] == ASR_PROVIDER_EXTERNAL:
-        if asr_config["chunking_enabled"]:
-            transcribe_awaitable = transcribe_external_audio_chunked(
-                file_path=file_path,
-                endpoint=asr_config["endpoint"],
-                model_name=asr_config["model_name"],
-                api_key=external_api_key or None,
-                language=asr_config["language"],
-                timestamp_policy=asr_config["timestamp_policy"],
-                timeout=asr_config["timeout"],
-                maximum_seconds=asr_config["chunk_seconds"],
-                overlap_seconds=asr_config["chunk_overlap_seconds"],
-                chunk_concurrency=asr_config["chunk_concurrency"],
-                prefer_silence=asr_config["prefer_silence"],
-                vad_threshold=asr_config["vad_threshold"],
-                minimum_silence_ms=asr_config["minimum_silence_ms"],
-                formatting_enabled=asr_config["formatting_enabled"],
-                case_glossary=asr_config["case_glossary"],
-                is_canceled=lambda: _is_task_canceled_by_id(task_id),
-            )
-        else:
-            transcribe_awaitable = transcribe_external_audio(
-                file_path=file_path,
-                endpoint=asr_config["endpoint"],
-                model_name=asr_config["model_name"],
-                api_key=external_api_key or None,
-                language=asr_config["language"],
-                timestamp_policy=asr_config["timestamp_policy"],
-                timeout=asr_config["timeout"],
-            )
-    else:
-        transcribe_awaitable = transcribe_with_whisper_companion(
-            file_path=file_path,
-            model_name=asr_config["model_name"],
-            device=asr_config["device"],
-            compute_type=asr_config["compute_type"],
-            beam_size=asr_config["beam_size"],
-            is_canceled=lambda: _is_task_canceled_by_id(task_id),
-        )
-
-    try:
-        result = await _run_with_task_heartbeat(task_id, transcribe_awaitable)
-    except (ExternalAsrCanceled, WhisperCompanionCanceled) as error:
-        raise TaskCanceled() from error
-
-    if (
-        asr_config["provider"] == ASR_PROVIDER_EXTERNAL
-        and not asr_config["chunking_enabled"]
-        and asr_config["formatting_enabled"]
-    ):
-        result = format_transcription_result(
-            result,
-            custom_glossary=asr_config["case_glossary"],
-        )
-
-    with Session(db.engine) as session:
-        if is_task_canceled(session, task_id):
-            raise TaskCanceled()
-
-        audio = session.get(AudioItem, audio_id)
-        if not audio:
-            raise ValueError("Audio not found")
-
+def _publish_transcript(task: TaskSnapshot, asr_config: dict, result: dict):
+    with Session(db.engine) as session, session.begin():
+        audio = _running_audio(session, task)
         revision = create_transcript_revision(
             session,
             audio,
@@ -136,57 +66,10 @@ async def handle_transcribe_task(task: TaskSnapshot):
             quality_metrics=result.get("quality_metrics"),
             segments=result.get("segments", []),
         )
-        complete_task(session, task_id, {"revision_id": revision.id})
-        session.commit()
+        complete_task(session, task.id, {"revision_id": revision.id})
 
 
-def _ensure_endpoint_allowed_for_worker(
-    session: Session,
-    endpoint: str,
-    validator: Callable[[Session, str], Optional[str]],
-) -> Optional[str]:
-    try:
-        return validator(session, endpoint)
-    except Exception as e:
-        detail = getattr(e, "detail", None)
-
-        if isinstance(detail, dict) and isinstance(detail.get("code"), str):
-            raise ServiceError(
-                getattr(e, "status_code", 400),
-                str(detail.get("fallback") or detail["code"]),
-                code=detail["code"],
-                params=(
-                    detail.get("params")
-                    if isinstance(detail.get("params"), dict)
-                    else {}
-                ),
-            ) from e
-
-        if detail:
-            raise ValueError(str(detail)) from e
-
-        raise
-
-
-def _ensure_llm_endpoint_allowed_for_worker(session: Session, endpoint: str) -> Optional[str]:
-    return _ensure_endpoint_allowed_for_worker(
-        session,
-        endpoint,
-        ensure_llm_endpoint_allowed,
-    )
-
-
-def _ensure_asr_endpoint_allowed_for_worker(session: Session, endpoint: str) -> Optional[str]:
-    return _ensure_endpoint_allowed_for_worker(
-        session,
-        endpoint,
-        ensure_asr_endpoint_allowed,
-    )
-
-
-def _build_analyze_prompt(
-    audio_context: dict, transcript_text: str, output_language: str = "auto"
-) -> str:
+def _build_analyze_prompt(audio_context: dict, transcript_text: str, output_language: str = "auto") -> str:
     language_instruction = {
         "zh-CN": "description 和 tags 使用简体中文，language 返回 zh。",
         "en": "Use English for description and tags, and return en for language.",
@@ -235,70 +118,52 @@ language: {audio_context["language"]}
 """
 
 
-async def handle_analyze_task(task: TaskSnapshot):
-    task_id = task.id
-    audio_id = task.audio_id
+def _analysis_metadata(audio: AudioItem) -> dict:
+    return {
+        "title": audio.title_user or audio.title_original or audio.file_name,
+        "author": audio.author_user or audio.author_original or "",
+        "album": audio.album_user or audio.album_original or "",
+        "existing_description": audio.description_user or audio.description_original or "",
+        "duration_seconds": audio.duration_seconds,
+        "language": audio.language or "",
+    }
 
-    with Session(db.engine) as session:
-        if is_task_canceled(session, task_id):
-            raise TaskCanceled()
 
-        audio = session.get(AudioItem, audio_id)
-        if not audio:
-            raise ValueError("Audio not found")
+def _analysis_source(audio_context: dict, transcript: Transcript | None) -> dict:
+    metadata = json.dumps(audio_context, sort_keys=True).encode()
+    return {
+        "source_revision_id": transcript.id if transcript else None,
+        "source_revision_created_at": transcript.generated_at if transcript else None,
+        "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
+    }
 
-        endpoint = get_setting(session, "llm.endpoint")
-        model_name = get_setting(session, "llm.model_name")
-        api_key = get_setting(session, "llm.api_key", "")
 
-        timeout = get_setting_int(session, "llm.timeout", 60)
-        max_tokens = get_setting_int(session, "llm.max_tokens", 800)
-        temperature = get_setting_float(session, "llm.temperature", 0.2)
+def _prepare_analysis(task: TaskSnapshot) -> tuple[ChatCompletionProvider, str, dict]:
+    with Session(db.engine) as session, session.begin():
+        audio = _running_audio(session, task)
+        audio_id = task.audio_id
+        provider = ChatProvider.load(session, lambda: _is_task_canceled_by_id(task.id))
         output_language = get_setting(session, "ai.output_language", "auto")
-        if output_language not in {"auto", "zh-CN", "en"}:
-            output_language = "auto"
-
-        if not endpoint or not model_name:
-            raise ValueError("LLM endpoint or model_name is not configured")
-
-        privacy_warning = _ensure_llm_endpoint_allowed_for_worker(session, endpoint)
-        if privacy_warning:
-            logger.warning("Analyze task uses non-local LLM endpoint: %s", endpoint)
-
         transcript = session.exec(
-            select(Transcript)
-            .where(Transcript.audio_id == audio_id)
-            .where(Transcript.is_current.is_(True))
+            select(Transcript).where(Transcript.audio_id == audio_id).where(Transcript.is_current.is_(True))
         ).first()
 
         transcript_text = transcript.full_text if transcript else ""
         transcript_text = transcript_text[:12000]
 
-        audio_context = {
-            "title": audio.title_user or audio.title_original or audio.file_name,
-            "author": audio.author_user or audio.author_original or "",
-            "album": audio.album_user or audio.album_original or "",
-            "existing_description": audio.description_user or audio.description_original or "",
-            "duration_seconds": audio.duration_seconds,
-            "language": audio.language or "",
-        }
+        audio_context = _analysis_metadata(audio)
+        source = _analysis_source(audio_context, transcript)
 
         audio.ai_status = "running"
         audio.updated_at = now_iso()
-        session.add(audio)
-        session.commit()
+        return provider, _build_analyze_prompt(audio_context, transcript_text, output_language), source
 
-    prompt = _build_analyze_prompt(audio_context, transcript_text, output_language)
 
+async def handle_analyze_task(task: TaskSnapshot):
+    provider, prompt, source = await run_blocking(_prepare_analysis, task)
     response = await _run_with_task_heartbeat(
-        task_id,
-        call_openai_compatible_chat(
-            endpoint=endpoint,
-            model_name=model_name,
-            api_key=api_key or None,
-            timeout=timeout,
-            max_tokens=max_tokens,
-            temperature=temperature,
+        task.id,
+        provider.complete(
             messages=[
                 {
                     "role": "system",
@@ -309,28 +174,29 @@ async def handle_analyze_task(task: TaskSnapshot):
         ),
     )
 
-    content = get_ai_message_content(response)
+    await run_blocking(_publish_analysis, task, source, get_ai_message_content(response))
 
-    with Session(db.engine) as session:
-        task_row = session.get(AITask, task_id)
-        if task_row:
-            task_row.output_payload = json.dumps(
-                {
-                    "raw_content": content,
-                },
-                ensure_ascii=False,
-            )
-            task_row.updated_at = now_iso()
-            session.add(task_row)
-            session.commit()
 
+def _publish_analysis(task: TaskSnapshot, source: dict, content: str) -> None:
+    task_id, audio_id = task.id, task.audio_id
     if _is_task_canceled_by_id(task_id):
         raise TaskCanceled()
 
     try:
         parsed = parse_ai_json_content(content)
     except Exception as e:
-        raise ValueError(f"LLM response is not valid JSON: {e}")
+        # Keep diagnostic output for malformed replies only. Never publish a
+        # partial output before the successful business transaction.
+        with Session(db.engine) as session, session.begin():
+            if not transition(
+                session,
+                AITask,
+                task_id,
+                ("running",),
+                output_payload=json.dumps({"raw_content": content}, ensure_ascii=False),
+            ):
+                raise TaskCanceled() from e
+        raise ValueError(f"LLM response is not valid JSON: {e}") from e
 
     description = parsed.get("description")
     tags = parsed.get("tags", [])
@@ -362,27 +228,32 @@ async def handle_analyze_task(task: TaskSnapshot):
         if name and name not in normalized_tags:
             normalized_tags.append(name)
 
-    with Session(db.engine) as session:
-        if is_task_canceled(session, task_id):
-            raise TaskCanceled()
-
-        audio = session.get(AudioItem, audio_id)
-        if not audio:
-            raise ValueError("Audio not found")
-
+    with Session(db.engine) as session, session.begin():
+        audio = _running_audio(session, task)
+        current = session.exec(
+            select(Transcript).where(Transcript.audio_id == audio_id, Transcript.is_current.is_(True))
+        ).first()
+        if _analysis_source(_analysis_metadata(audio), current) != source:
+            raise ServiceError(
+                409, "Analysis source changed. Retry with current content.", "ai.source_changed"
+            )
         audio.description_ai = description
         audio.language = audio.language or language
         audio.ai_status = "done"
         audio.updated_at = now_iso()
         session.add(audio)
 
-        complete_task(session, task_id, {
-            "description": description,
-            "tags": normalized_tags,
-            "language": language,
-            "raw_content": content,
-        })
+        complete_task(
+            session,
+            task_id,
+            {
+                **source,
+                "description": description,
+                "tags": normalized_tags,
+                "language": language,
+                "raw_content": content,
+            },
+        )
 
         session.flush()
         stage_index_refresh(session, audio_id)
-        session.commit()

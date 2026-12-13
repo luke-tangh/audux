@@ -85,12 +85,6 @@ From the repository root, install the backend and test dependencies:
 uv sync --locked --group test
 ```
 
-To run faster-whisper directly from a source checkout:
-
-```bash
-uv sync --locked --extra asr
-```
-
 Install frontend dependencies with platform-native Node.js:
 
 ```bash
@@ -129,7 +123,7 @@ Open `http://127.0.0.1:5173`. For Lite features such as file dialogs and version
    `C:\Music` or `/home/me/Music`, then select **Add and start scanning**.
 2. Audux creates the library and scans in the background. Browse and play as soon as the first
    results appear.
-3. Install the optional Whisper companion or configure external ASR/LLM providers in Settings.
+3. For transcription, [configure a compatible ASR service](configuration.md#external-asr). Configure an LLM separately if needed.
 4. Organize the library with tags, playlists, saved views, and batch actions.
 5. Create a database snapshot under maintenance settings. Keep it private because it can
    include API keys. Back up audio separately.

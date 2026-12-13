@@ -465,6 +465,8 @@ export default function TranscriptTab({
             </Button>
           }
         >
+          {transcript.transcript.quality_metrics?.coarse_timestamps === true &&
+            <p className="muted">{t("detail.transcript.coarse")}</p>}
           <dl className="transcript-revision-metadata">
             <div>
               <dt>{t("detail.transcript.revisionNumber")}</dt>

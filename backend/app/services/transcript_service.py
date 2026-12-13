@@ -2,14 +2,16 @@ import json
 from typing import Any
 
 from fastapi.responses import PlainTextResponse, Response
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ..modules.transcript.admission import stage_transcription
+from ..modules.transcript.admission import stage_transcription, validated_payload
 from ..models import (
     AgentCitation,
     AudioItem,
     OrganizationProposal,
+    OrganizationRun,
     OrganizationRunTarget,
     Transcript,
     TranscriptChapter,
@@ -136,9 +138,9 @@ def _revision_payload(session: Session, transcript: Transcript) -> dict:
     }
 
 
-def enqueue_transcribe(session: Session, audio_id: int):
+def enqueue_transcribe(session: Session, audio_id: int, fingerprint: str | None = None):
     try:
-        task = stage_transcription(session, audio_id)
+        task = stage_transcription(session, audio_id, validated_payload(session, fingerprint=fingerprint) if fingerprint else None)
         session.commit()
     except ServiceError as error:
         if error.code == "audio.file_missing":
@@ -233,6 +235,14 @@ def _supersede_current_issues(session: Session, transcript_id: int, timestamp: s
             session.add(issue)
 
 
+def _invalidate_analysis(session: Session, audio: AudioItem) -> None:
+    # Keep historical task output but remove the derived search/display value.
+    # An explicit UPDATE also clears a result published since this session loaded.
+    session.execute(
+        update(AudioItem).where(AudioItem.id == audio.id).values(description_ai=None)
+    )
+
+
 def create_transcript_revision(
     session: Session,
     audio: AudioItem,
@@ -259,6 +269,9 @@ def create_transcript_revision(
 
     timestamp = now_iso()
     if current:
+        from .organization_run_service import finish_empty_review
+
+        affected_runs = set()
         for proposal in session.exec(
             select(OrganizationProposal)
             .where(OrganizationProposal.source_transcript_id == current.id)
@@ -267,6 +280,11 @@ def create_transcript_revision(
             proposal.status = "stale"
             proposal.updated_at = timestamp
             session.add(proposal)
+            affected_runs.add(proposal.run_id)
+        for run_id in affected_runs:
+            run = session.get(OrganizationRun, run_id)
+            if run and run.status == "awaiting_review":
+                finish_empty_review(session, run)
         current.is_current = False
         current.updated_at = timestamp
         session.add(current)
@@ -308,6 +326,7 @@ def create_transcript_revision(
         stored_segments.append(row)
     session.flush()
     store_validation_issues(session, revision, stored_segments, audio)
+    _invalidate_analysis(session, audio)
     audio.transcript_status = "done"
     audio.updated_at = timestamp
     session.add(audio)
@@ -320,6 +339,8 @@ def save_transcript(session: Session, audio_id: int, payload) -> dict:
     audio = session.get(AudioItem, audio_id)
     if not audio:
         raise ServiceError(404, "Audio not found")
+    if audio.transcript_status in BUSY_AUDIO_TASK_STATUSES:
+        raise ServiceError(409, "Transcript cannot be edited while transcription is active")
     normalized_text = payload.full_text.strip()
     if not normalized_text:
         raise ServiceError(400, "Transcript text is required")
@@ -669,12 +690,12 @@ def delete_transcript(session: Session, audio_id: int) -> dict:
     revision_ids = [int(row.id) for row in revisions if row.id is not None]
     organization_reference = (
         session.exec(
-            select(OrganizationRunTarget.id).where(
+            select(OrganizationRunTarget.run_id).where(
                 OrganizationRunTarget.source_transcript_id.in_(revision_ids)
             )
         ).first()
         or session.exec(
-            select(OrganizationProposal.id).where(
+            select(OrganizationProposal.run_id).where(
                 OrganizationProposal.source_transcript_id.in_(revision_ids)
             )
         ).first()
@@ -684,6 +705,7 @@ def delete_transcript(session: Session, audio_id: int) -> dict:
             409,
             "Transcript is referenced by an organization run",
             code="organization.transcript_referenced",
+            params={"run_id": organization_reference},
         )
 
     for citation in session.exec(
@@ -710,6 +732,7 @@ def delete_transcript(session: Session, audio_id: int) -> dict:
     session.flush()
     for revision in revisions:
         session.delete(revision)
+    _invalidate_analysis(session, audio)
     audio.transcript_status = "none"
     audio.updated_at = now_iso()
     session.add(audio)

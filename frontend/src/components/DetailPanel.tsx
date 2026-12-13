@@ -1,3 +1,4 @@
+import { useSubmissionPreview } from "../hooks/useSubmissionPreview";
 import { useEffect, useState } from "react";
 import { ApiError, api, endpointPrivacyWarning } from "../api";
 import type { AudioItem, Playlist, TranscriptSegmentEdit } from "../types";
@@ -49,6 +50,7 @@ export default function DetailPanel({
   notify
 }: Props) {
   const dialog = useDialog();
+  const preview = useSubmissionPreview();
   const { t } = useTranslation();
 
   const [activeTab, setActiveTab] = useState<InspectorTab>("overview");
@@ -123,7 +125,9 @@ export default function DetailPanel({
 
   async function transcribe() {
     try {
-      await api.transcribe(audio!.id);
+      const fingerprint = await preview.upload(1);
+      if (!fingerprint) return;
+      await api.transcribe(audio!.id, fingerprint);
       refresh();
       notify?.(t("detail.notifications.transcribeCreated"), "success");
     } catch (err) {

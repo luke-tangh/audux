@@ -219,17 +219,17 @@ def reconcile_validation_issues(
     transcript: Transcript,
     segments: list[TranscriptSegment],
     audio: AudioItem,
+    *, existing: list[TranscriptIssue] | None = None,
 ) -> dict:
     """Re-run deterministic validation and reconcile open findings in place."""
     if transcript.id is None:
         raise ValueError("Transcript must be persisted before validation")
     timestamp = now_iso()
     findings = validate_transcript(transcript, segments, audio)
-    existing = list(
-        session.exec(
+    if existing is None:
+        existing = list(session.exec(
             select(TranscriptIssue).where(TranscriptIssue.transcript_id == transcript.id)
-        ).all()
-    )
+        ).all())
     open_by_key = {
         (row.code, row.segment_id): row for row in existing if row.status == "open"
     }

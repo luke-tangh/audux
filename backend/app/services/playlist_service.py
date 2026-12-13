@@ -2,16 +2,18 @@ import json
 from typing import Optional
 
 from fastapi.responses import PlainTextResponse, Response
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
-from ..models import AudioItem, AudioTag, Playlist, PlaylistItem, SavedView, Tag, now_iso
-from ..search import search_audio_ids_with_meta
+from ..models import AudioItem, Playlist, PlaylistItem, SavedView, now_iso
+from ..schemas import PlaylistItemMove
+from ..search import ranked_audio_matches
 from . import audio_service
 from .audio_query import (
     apply_enabled_roots_filter,
     audio_rows_with_tags_dicts,
     audio_sort_clauses,
+    build_audio_items_stmt,
     audio_with_tags_dict,
 )
 from .download_utils import attachment_headers
@@ -151,12 +153,12 @@ def _serialize_playlist(
     current_count: int | None = None
     if include_count and definition["query"] is not None:
         try:
-            current_count = _list_smart_playlist_audio_items(
-                session,
-                playlist,
-                limit=1,
-                offset=0,
-            )["total"]
+            kwargs = audio_query_kwargs(session, _smart_playlist_query(playlist))
+            kwargs.pop("sort", None)
+            stmt = build_audio_items_stmt(session=session, **kwargs)
+            current_count = 0 if stmt is None else session.execute(
+                select(func.count()).select_from(stmt.subquery())
+            ).scalar_one()
         except ServiceError:
             current_count = None
     return {
@@ -296,132 +298,42 @@ def list_playlist_audio_items(
             record_refresh=offset == 0,
         )
 
-    search_result = search_audio_ids_with_meta(session, q) if q else None
-
-    if q and search_result and not search_result.ids:
+    matches = ranked_audio_matches(q) if q else None
+    stmt = build_audio_items_stmt(
+        session=session, q=q, matches=matches, tag=tag, tag_ids=tag_ids,
+        excluded_tag_ids=excluded_tag_ids, tag_mode=tag_mode, library_root_id=library_root_id,
+        has_transcript=has_transcript, transcript_status=transcript_status,
+        ai_status=ai_status, favorite=favorite, missing=missing,
+        missing_description=missing_description, include_disabled_roots=include_disabled_roots,
+    )
+    if stmt is None:
         return {
-            "items": [],
-            "total": 0,
-            "limit": limit,
-            "offset": offset,
-            "has_more": False,
-            "search_limited": bool(search_result.limited),
-            "search_limit": search_result.limit,
+            "items": [], "total": 0, "limit": limit, "offset": offset,
+            "has_more": False, "search_limited": False, "search_limit": None,
         }
-
     stmt = (
-        select(PlaylistItem, AudioItem)
-        .join(AudioItem, PlaylistItem.audio_id == AudioItem.id)
+        stmt.join(PlaylistItem, PlaylistItem.audio_id == AudioItem.id)
         .where(PlaylistItem.playlist_id == playlist_id)
+        .add_columns(PlaylistItem)
     )
-
-    stmt = apply_enabled_roots_filter(
-        stmt,
-        session,
-        include_disabled_roots=include_disabled_roots,
-    )
-
-    if library_root_id is not None:
-        stmt = stmt.where(AudioItem.library_root_id == library_root_id)
-
-    if q and search_result:
-        stmt = stmt.where(AudioItem.id.in_(search_result.ids))
-
-    if favorite is not None:
-        stmt = stmt.where(AudioItem.is_favorite == favorite)
-
-    if missing is not None:
-        stmt = stmt.where(AudioItem.is_missing == missing)
-
-    if transcript_status:
-        stmt = stmt.where(AudioItem.transcript_status == transcript_status)
-    elif has_transcript is not None:
-        if has_transcript:
-            stmt = stmt.where(AudioItem.transcript_status == "done")
-        else:
-            stmt = stmt.where(AudioItem.transcript_status != "done")
-
-    if ai_status:
-        stmt = stmt.where(AudioItem.ai_status == ai_status)
-
-    if missing_description is not None:
-        if missing_description:
-            stmt = stmt.where(
-                and_(
-                    or_(AudioItem.description_user == None, AudioItem.description_user == ""),
-                    or_(AudioItem.description_ai == None, AudioItem.description_ai == ""),
-                    or_(AudioItem.description_original == None, AudioItem.description_original == ""),
-                )
-            )
-        else:
-            stmt = stmt.where(
-                or_(
-                    and_(AudioItem.description_user != None, AudioItem.description_user != ""),
-                    and_(AudioItem.description_ai != None, AudioItem.description_ai != ""),
-                    and_(AudioItem.description_original != None, AudioItem.description_original != ""),
-                )
-            )
-
-    resolved_tag_ids = list(dict.fromkeys(tag_ids or []))
-    excluded_ids = list(dict.fromkeys(excluded_tag_ids or []))
-
-    if tag:
-        tag_row = session.exec(select(Tag).where(Tag.name == tag)).first()
-        if not tag_row:
-            return {
-                "items": [],
-                "total": 0,
-                "limit": limit,
-                "offset": offset,
-                "has_more": False,
-                "search_limited": bool(search_result.limited) if search_result else False,
-                "search_limit": search_result.limit if search_result else None,
-            }
-
-        if tag_row.id is not None and tag_row.id not in resolved_tag_ids:
-            resolved_tag_ids.append(tag_row.id)
-
-    if resolved_tag_ids:
-        if tag_mode == "or":
-            stmt = stmt.where(
-                AudioItem.id.in_(
-                    select(AudioTag.audio_id).where(AudioTag.tag_id.in_(resolved_tag_ids))
-                )
-            )
-        else:
-            for tag_id in resolved_tag_ids:
-                stmt = stmt.where(
-                    AudioItem.id.in_(
-                        select(AudioTag.audio_id).where(AudioTag.tag_id == tag_id)
-                    )
-                )
-
-    if excluded_ids:
-        stmt = stmt.where(
-            ~AudioItem.id.in_(
-                select(AudioTag.audio_id).where(AudioTag.tag_id.in_(excluded_ids))
-            )
-        )
-
     total = session.execute(
         select(func.count()).select_from(stmt.subquery())
     ).scalar_one()
 
-    if q and search_result and sort == "default":
-        rank_by_id = {audio_id: index for index, audio_id in enumerate(search_result.ids)}
-        sort_clauses = (case(rank_by_id, value=AudioItem.id), PlaylistItem.id.asc())
+    if matches is not None and sort == "default":
+        sort_clauses = (matches.c.score, AudioItem.id.asc(), PlaylistItem.id.asc())
     else:
         sort_clauses = audio_sort_clauses(sort) or (
             PlaylistItem.order_index.asc(),
             PlaylistItem.id.asc(),
         )
-    rows = session.exec(stmt.order_by(*sort_clauses).offset(offset).limit(limit)).all()
+    rows = session.execute(stmt.order_by(*sort_clauses).offset(offset).limit(limit)).all()
 
-    audio_rows = [audio for _, audio in rows]
+    audio_rows = [audio for audio, _ in rows]
     audio_dicts = audio_rows_with_tags_dicts(session, audio_rows, search_query=q)
 
     items = []
-    for (playlist_item, _), audio_dict in zip(rows, audio_dicts):
+    for (_, playlist_item), audio_dict in zip(rows, audio_dicts):
         row = dict(audio_dict)
         row["playlist_item_id"] = playlist_item.id
         row["playlist_order_index"] = playlist_item.order_index
@@ -433,8 +345,8 @@ def list_playlist_audio_items(
         "limit": limit,
         "offset": offset,
         "has_more": offset + len(rows) < int(total or 0),
-        "search_limited": bool(search_result.limited) if search_result else False,
-        "search_limit": search_result.limit if search_result else None,
+        "search_limited": False,
+        "search_limit": None,
     }
 
 
@@ -473,6 +385,57 @@ def add_audio_to_playlist(
     session.commit()
     session.refresh(item)
     return item
+
+
+def move_playlist_item(
+    session: Session, playlist_id: int, item_id: int, payload: PlaylistItemMove,
+) -> dict:
+    """Serialize moves, including members hidden by filters or disabled roots."""
+    with session.begin():
+        # Take the writer lock before resolving either position.
+        session.execute(
+            update(Playlist).where(Playlist.id == playlist_id).values(updated_at=now_iso())
+        )
+        playlist = session.get(Playlist, playlist_id, populate_existing=True)
+        if not playlist:
+            raise ServiceError(404, "Playlist not found")
+        _ensure_manual_playlist(playlist)
+        member = PlaylistItem.playlist_id == playlist_id
+
+        def position(row_id: int) -> int:
+            value = session.exec(
+                select(PlaylistItem.order_index).where(member, PlaylistItem.id == row_id)
+            ).first()
+            if value is None:
+                raise ServiceError(404, "Playlist item not found")
+            return value
+
+        start = position(item_id)
+        order = PlaylistItem.order_index
+        if payload.direction:
+            up = payload.direction == "up"
+            end = session.exec(
+                select(func.max(order) if up else func.min(order))
+                .where(member, order < start if up else order > start)
+            ).one()
+        else:
+            anchor = payload.before_item_id or payload.after_item_id
+            assert anchor is not None
+            end = position(anchor)
+            if payload.before_item_id and start < end:
+                end -= 1
+            elif payload.after_item_id and start > end:
+                end += 1
+        if end is not None and end != start:
+            session.execute(
+                update(PlaylistItem)
+                .where(member, PlaylistItem.id != item_id, order.between(min(start, end), max(start, end)))
+                .values(order_index=order + (1 if end < start else -1))
+            )
+            session.execute(
+                update(PlaylistItem).where(member, PlaylistItem.id == item_id).values(order_index=end)
+            )
+    return {"ok": True}
 
 
 def reorder_playlist_items(

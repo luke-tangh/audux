@@ -65,8 +65,8 @@ def get_ai_task(task_id: int, session: Session = Depends(get_session)):
 
 
 @router.post("/ai-tasks/{task_id}/retry", response_model=AITaskResponse)
-def retry_ai_task(task_id: int, session: Session = Depends(get_session)):
-    return ai_service.retry_ai_task(session, task_id)
+def retry_ai_task(task_id: int, fingerprint: str | None = None, session: Session = Depends(get_session)):
+    return ai_service.retry_ai_task(session, task_id, fingerprint)
 
 
 @router.post("/ai-tasks/{task_id}/cancel", response_model=AITaskResponse)

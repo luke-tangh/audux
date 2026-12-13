@@ -41,4 +41,4 @@ security boundaries: the backend validates media paths, injects agent scopes and
 owns every persistent transaction.
 
 The original media stays in user-selected library roots. Audux stores its database, generated
-content, backups, optional components, and model cache under `~/.audux/` by default.
+content, backups, and legacy caches under `~/.audux/` by default.

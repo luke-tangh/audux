@@ -29,8 +29,8 @@ router = APIRouter()
 
 
 @router.post("/audio-items/{audio_id}/transcribe", response_model=AITaskResponse)
-def enqueue_transcribe(audio_id: int, session: Session = Depends(get_session)):
-    return transcript_service.enqueue_transcribe(session, audio_id)
+def enqueue_transcribe(audio_id: int, fingerprint: str | None = None, session: Session = Depends(get_session)):
+    return transcript_service.enqueue_transcribe(session, audio_id, fingerprint)
 
 
 @router.get("/audio-items/{audio_id}/transcript", response_model=TranscriptResponse)

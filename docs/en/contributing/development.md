@@ -15,10 +15,30 @@ shared TypeScript types, implementation and tests in sync across both layers.
 | `backend/app/routes/` | Thin HTTP request/response layer |
 | `backend/app/modules/` | Transcription admission, scoped retrieval, and transactional search indexing |
 | `backend/app/services/` | Reusable business logic and security boundaries |
-| `backend/app/tasks.py` | Background-task lifecycle, cancellation, and recovery |
+| `backend/app/worker_supervisor.py` and `task_runtime.py` | Worker lifecycle, conditional state transitions and blocking calls |
+| `backend/app/tasks.py`, `agent_tasks.py` and `organization_tasks.py` | AI and transcription jobs, Agent runs and organization stages |
+| `backend/app/provider_runtime.py` | Model adapters, endpoint consent, capabilities and cancellation |
 | `backend/tests/` | pytest unit and API integration tests |
 | `backend/run_browser_lite.py` | Loopback listener, browser launch, shutdown and MCP |
 | `backend/build_browser_lite.py` | Lite executable and ZIP packaging |
+
+## Background work and large libraries
+
+Keep model calls outside database transactions. Each blocking batch owns its session. Before
+publishing output, check that the job is still running and its input revision is current.
+Commit the result, index changes and final state together. Keep cancellation requests intact
+until the worker acknowledges them. A canceled transcription retry can leave an earlier
+revision available. Use `has_current_transcript()` for content filters and task status for progress.
+
+Join ranked search results in SQL before counting, sorting or paging. Move a playlist member
+with `PATCH /playlists/{playlist_id}/items/{item_id}/position` using a direction or a single
+anchor item. The full reorder endpoint still accepts a complete permutation.
+
+Poll `/agent/runs/{id}/status` and `/organization-runs/{id}/status` for progress. Request
+`?overview=true` for an organization summary with failed targets and the first 50 proposals.
+Fetch subsequent pages from `/organization-runs/{id}/proposals` with `limit` and `offset`.
+The default detail response retains the full audit. The scale drill below checks the SQL
+call count for 10,000 targets and a search matching all 50,000 synthetic items.
 
 ## Install dependencies
 
@@ -26,16 +46,13 @@ shared TypeScript types, implementation and tests in sync across both layers.
 # Repository root: backend and test dependencies
 uv sync --locked --group test
 
-# Only when testing faster-whisper directly
-uv sync --locked --extra asr --group test
-
 # Frontend
 cd frontend
 npm ci
 ```
 
 Set `UV_CACHE_DIR=/tmp/audux-uv-cache` for uv commands in a managed environment with a read-only
-default cache. Do not install the larger ASR and PyInstaller environments for unrelated changes.
+default cache. Do not install the larger PyInstaller environments for unrelated changes.
 
 ## Development servers
 
@@ -68,11 +85,12 @@ Run from `backend/`:
 uv audit --locked --preview-features audit-command
 uv run --locked --group test ruff check app tests *.py
 uv run --locked python generate_api_types.py --check
+uv run --locked python evals/v0_6/run_proposal_eval.py
 uv run --locked python evals/v0_7/run_retrieval_eval.py
 uv run --locked python evals/v0_7/scale_drill.py
 
 uv run --locked --group test mypy \
-  app/worker_supervisor.py app/task_runtime.py app/db.py app/modules
+  app/worker_supervisor.py app/task_runtime.py app/provider_runtime.py app/db.py app/modules
 
 uv run --locked --group test python -m pytest tests
 
@@ -82,6 +100,7 @@ uv run --locked --group test python -m pytest tests \
   --cov-fail-under=70
 
 uv run --locked --group test coverage report --include='app/task_handlers.py' --fail-under=70
+uv run --locked --group test coverage report --include='app/provider_runtime.py' --fail-under=70
 uv run --locked --group test coverage report --include='app/task_heartbeat.py' --fail-under=60
 uv run --locked --group test coverage report --include='app/tasks.py' --fail-under=60
 uv run --locked --group test coverage report --include='app/agent_tasks.py' --fail-under=65
@@ -129,7 +148,7 @@ keys, user media, or databases.
 | Frontend styles | Typecheck and build; Playwright for significant layout |
 | API contract | Backend tests plus frontend Vitest, typecheck, and build |
 | Database, tasks, security, paths, or tokens | Focused regression plus complete backend coverage |
-| Packaging and releases | [Build Lite and Whisper](building.md) on each target system and validate both ZIPs |
+| Packaging and releases | [Build Lite](building.md) on each target system and validate the ZIP |
 
 Run `git diff --check`. Keep `frontend/node_modules/`, `frontend/dist-lite/` and PyInstaller
 `build/` and `dist/` outputs out of commits.

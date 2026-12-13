@@ -26,7 +26,7 @@ class ASRProvider(Protocol):
 
 
 @runtime_checkable
-class LLMProvider(Protocol):
+class ChatCompletionProvider(Protocol):
     name: str
     capabilities: LLMCapabilities
 
@@ -37,6 +37,9 @@ class LLMProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]: ...
 
+
+@runtime_checkable
+class LLMProvider(ChatCompletionProvider, Protocol):
     async def stream(
         self,
         messages: list[dict[str, Any]],

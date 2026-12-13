@@ -10,14 +10,8 @@ dependencies = [
     "mutagen==1.48.1",
     "python-multipart==0.0.34",
     "httpx==0.29.0",
-    "cryptography==50.0.0",
     "numpy==2.5.5",
     "onnxruntime==1.32.0",
-]
-
-[project.optional-dependencies]
-asr = [
-    "faster-whisper==1.2.1",
 ]
 
 [dependency-groups]

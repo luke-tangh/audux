@@ -217,7 +217,7 @@ def get_ai_task(session: Session, task_id: int) -> AITask:
     return task
 
 
-def retry_ai_task(session: Session, task_id: int) -> AITask:
+def retry_ai_task(session: Session, task_id: int, fingerprint: str | None = None) -> AITask:
     task = session.get(AITask, task_id)
     if not task:
         raise ServiceError(404, "Task not found")
@@ -242,7 +242,7 @@ def retry_ai_task(session: Session, task_id: int) -> AITask:
     input_payload = task.input_payload
     if task.task_type == "transcribe":
         check_target(session, task.audio_id)
-        payload = validated_payload(session, parse_task_input_payload(input_payload))
+        payload = validated_payload(session, parse_task_input_payload(input_payload), fingerprint=fingerprint)
         input_payload = json.dumps(payload, ensure_ascii=False)
 
     try:
@@ -259,9 +259,6 @@ def retry_ai_task(session: Session, task_id: int) -> AITask:
 
 
 def cancel_ai_task(session: Session, task_id: int) -> AITask:
-    initial = session.get(AITask, task_id)
-    if initial and initial.status not in BUSY_AUDIO_TASK_STATUSES:
-        raise ServiceError(400, "Task cannot be canceled")
     task = request_task_cancel(session, task_id)
     if not task:
         raise ServiceError(404, "Task not found")

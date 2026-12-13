@@ -40,21 +40,11 @@ An incompatible schema without a migration is intentionally rejected without mod
 compatible application version or matching snapshot; do not delete the database. See
 [Deprecation, backup, and rollback](../reference/compatibility.md#deprecation-backup-and-rollback).
 
-## Local Whisper is unavailable
+## Existing local transcription jobs stopped
 
-Install the Whisper companion under Settings > ASR. In a source checkout:
-
-```bash
-uv sync --locked --extra asr
-```
-
-Model weights download on first use. Cache them in advance or configure a local model path for
-offline use.
-
-Do not disable validation after a manifest-key, signature, size, or checksum error. Confirm that the
-Release contains both `whisper-components.json` and `whisper-components.json.sig`, that the embedded
-public key matches the release signing key, and that a proxy or mirror did not alter the component.
-
+Lite 2.0 retires the local component. [Configure an ASR service](configuration.md#external-asr),
+verify the destination and create new tasks. A changed URL or revoked consent also blocks an
+external retry. A server running on this computer can work offline once its model is installed.
 ## External ASR fails
 
 Check, in order:

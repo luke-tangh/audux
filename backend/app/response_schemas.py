@@ -303,15 +303,15 @@ class ToolSchemasResponse(ResponseModel):
     tools: list[dict[str, Any]]
 
 
-class WhisperComponentResponse(ResponseModel):
-    status: str
-    available: bool
-    source: str | None = None
-    app_version: str
-    target: str
-    downloaded_bytes: int
-    total_bytes: int | None = None
-    error_message: str | None = None
+class AsrUploadPreview(ResponseModel):
+    endpoint: str
+    model_name: str
+    chunking_enabled: bool
+    fingerprint: str
+
+
+class AsrProbeResponse(ResponseModel):
+    has_segments: bool
 
 
 class ExternalPreprocessingResponse(ResponseModel):
@@ -678,6 +678,7 @@ class AgentScopeResponse(ResponseModel):
 
 
 class AgentCitationResponse(ResponseModel):
+    evidence_kind: Literal["segment", "text", "metadata"] = "metadata"
     id: int
     run_id: int
     message_id: int
@@ -715,6 +716,7 @@ class AgentOperationItemResponse(ResponseModel):
 
 
 class AgentOperationPlanResponse(ResponseModel):
+    source_revisions: list[dict[str, int]] = Field(default_factory=list)
     id: int
     run_id: int
     status: str
@@ -728,6 +730,13 @@ class AgentOperationPlanResponse(ResponseModel):
     created_at: str
     updated_at: str
     items: list[AgentOperationItemResponse]
+
+
+class AgentRunStatusResponse(ResponseModel):
+    id: int
+    conversation_id: int
+    status: Literal["pending", "running", "cancel_requested", "done", "failed", "canceled"]
+    updated_at: str
 
 
 class AgentRunResponse(ResponseModel):
@@ -760,6 +769,17 @@ class AgentConversationResponse(ResponseModel):
     runs: list[AgentRunResponse] | None = None
 
 
+class OrganizationPreviewResponse(ResponseModel):
+    target_ids: list[int]
+    asr_ids: list[int]
+    llm_ids: list[int]
+    providers: dict[str, dict[str, Any]]
+    text_only: int
+    character_limit: int
+    resume_review: bool
+    fingerprint: str
+
+
 class OrganizationRunOptionsResponse(ResponseModel):
     transcribe_missing: bool
     generate_corrections: bool
@@ -786,6 +806,7 @@ class OrganizationProposalResponse(ResponseModel):
     id: int
     run_id: int
     audio_id: int
+    audio_title: str | None = None
     source_transcript_id: int | None = None
     source_segment_id: int | None = None
     kind: str
@@ -801,6 +822,13 @@ class OrganizationProposalResponse(ResponseModel):
     applied_at: str | None = None
     created_at: str
     updated_at: str
+
+
+class OrganizationProposalPage(ResponseModel):
+    items: list[OrganizationProposalResponse]
+    total: int
+    offset: int
+    limit: int
 
 
 class OrganizationRunTargetResponse(ResponseModel):

@@ -20,6 +20,7 @@ from ..models import (
     PlaylistItem,
     SavedView,
     Tag,
+    Transcript,
     now_iso,
 )
 from ..schemas import AudioUpdate, SavedViewQuery
@@ -41,8 +42,23 @@ def _loads(value: str) -> Any:
     return json.loads(value)
 
 
-def _fingerprint(items: list[dict[str, Any]], target_ids: list[int]) -> str:
-    value = _json({"failure_policy": "atomic", "items": items, "target_audio_ids": target_ids})
+def _check_sources(session: Session, sources: list, allowed_ids: set[int]) -> None:
+    for audio_id, revision_id in sources:
+        revision = session.get(Transcript, revision_id, populate_existing=True)
+        if (audio_id not in allowed_ids or not revision or not revision.is_current
+                or revision.audio_id != audio_id):
+            raise ServiceError(409, "Source revision changed. Request a new preview.", "agent.operation_target_stale")
+
+
+def _plan_sources(session: Session, plan_id: int) -> list | None:
+    detail = session.exec(select(AgentOperationAuditEvent.detail_json).where(
+        AgentOperationAuditEvent.plan_id == plan_id, AgentOperationAuditEvent.event_type == "proposed"
+    )).first()
+    return _loads(detail).get("source_revisions") if detail else None
+
+
+def _fingerprint(items: list[dict[str, Any]], target_ids: list[int], sources: list) -> str:
+    value = _json({"failure_policy": "atomic", "items": items, "target_audio_ids": target_ids, "source_revisions": sources})
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
@@ -176,6 +192,7 @@ def _saved_view_item(
 
 
 def _transcription_items(session: Session, arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    config = validated_payload(session)["asr"]
     result = []
     for audio_id in dict.fromkeys(int(value) for value in arguments["audio_ids"]):
         audio = _audio(session, audio_id)
@@ -190,16 +207,24 @@ def _transcription_items(session: Session, arguments: dict[str, Any]) -> list[di
                 "tool_name": "queue_transcription",
                 "audio_id": audio_id,
                 "before": {"transcript_status": audio.transcript_status, "active_task": active},
-                "after": {"transcript_status": "pending", "task_type": "transcribe"},
+                "after": {"transcript_status": "pending", "task_type": "transcribe",
+                          **{key: config[key] for key in ("endpoint", "model_name", "chunking_enabled")}},
             }
         )
     return result
 
 
-def create_plan_from_proposals(
+def create_plan_from_proposals(session: Session, run_id: int, proposals: list[dict[str, Any]]) -> dict[str, Any]:
+    plan = stage_plan_from_proposals(session, run_id, proposals)
+    session.commit()
+    return plan
+
+
+def stage_plan_from_proposals(
     session: Session,
     run_id: int,
     proposals: list[dict[str, Any]],
+    *, source_revisions: list[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     run = session.get(AgentRun, run_id)
     if not run:
@@ -234,7 +259,9 @@ def create_plan_from_proposals(
     if len(expanded) > MAX_PLAN_ITEMS:
         raise ServiceError(400, "Operation plan is too large", "agent.operation_too_large", {"max": MAX_PLAN_ITEMS})
     target_ids = sorted({int(row["audio_id"]) for row in expanded if row["audio_id"] is not None})
-    fingerprint = _fingerprint(expanded, target_ids)
+    sources = source_revisions or []
+    _check_sources(session, sources, allowed_ids)
+    fingerprint = _fingerprint(expanded, target_ids, sources)
     plan = AgentOperationPlan(
         run_id=run_id,
         target_audio_ids_json=_json(target_ids),
@@ -254,9 +281,8 @@ def create_plan_from_proposals(
                 after_json=_json(row["after"]),
             )
         )
-    _audit(session, int(plan.id), "proposed", {"fingerprint": fingerprint, "item_count": len(expanded), "target_audio_ids": target_ids})
-    session.commit()
-    session.refresh(plan)
+    _audit(session, int(plan.id), "proposed", {"fingerprint": fingerprint, "item_count": len(expanded), "target_audio_ids": target_ids, "source_revisions": sources})
+    session.flush()
     return get_plan(session, int(plan.id))
 
 
@@ -280,6 +306,8 @@ def get_plan(session: Session, plan_id: int) -> dict[str, Any]:
     return {
         **plan.model_dump(exclude={"target_audio_ids_json"}),
         "target_audio_ids": _loads(plan.target_audio_ids_json),
+        "source_revisions": [{"audio_id": aid, "revision_id": rid}
+                             for aid, rid in _plan_sources(session, plan_id) or []],
         "items": [_serialize_item(row) for row in items],
     }
 
@@ -404,11 +432,34 @@ def approve_and_execute(session: Session, plan_id: int, fingerprint: str) -> dic
             .where(AgentOperationItem.plan_id == plan_id)
             .order_by(AgentOperationItem.item_index)
         ).all())
+        sources = _plan_sources(session, plan_id)
+        frozen = [{"tool_name": item.tool_name, "audio_id": item.audio_id,
+                   "before": _loads(item.before_json), "after": _loads(item.after_json)} for item in items]
+        if sources is None or _fingerprint(frozen, _loads(plan.target_audio_ids_json), sources) != fingerprint:
+            raise ServiceError(409, "Preview must be regenerated", "agent.operation_target_stale")
+        run = session.get(AgentRun, plan.run_id)
+        _check_sources(session, sources, set(_loads(run.allowed_audio_ids_json)))
         stale = [item.item_index for item in items if _current_before(session, item) != _loads(item.before_json)]
         if stale:
             raise ServiceError(409, "Operation plan is stale and must be regenerated", "agent.operation_target_stale", {"items": stale})
         needs_asr = any(item.tool_name == "queue_transcription" for item in items)
         asr_payload = validated_payload(session) if needs_asr else None
+        if asr_payload and any(
+            row["after"][key] != asr_payload["asr"][key]
+            for row in frozen if row["tool_name"] == "queue_transcription"
+            for key in ("endpoint", "model_name", "chunking_enabled")
+        ):
+            raise ServiceError(409, "Transcription destination changed", "agent.operation_target_stale")
+    except ServiceError as error:
+        if error.code == "agent.operation_target_stale":
+            plan.status = "failed"
+            plan.approved_at = None
+            plan.error_message = error.detail
+            _audit(session, plan_id, "stale", {"reason": error.code})
+            session.commit()
+        else:
+            session.rollback()
+        raise
     except Exception:
         session.rollback()
         raise

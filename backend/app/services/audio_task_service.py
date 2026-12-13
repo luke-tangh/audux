@@ -89,8 +89,8 @@ def _enqueue_tasks(
     }
 
 
-def batch_transcribe(session: Session, audio_ids: list[int]) -> dict:
-    return _enqueue_tasks(session, audio_ids, asr_payload=validated_payload(session))
+def batch_transcribe(session: Session, audio_ids: list[int], fingerprint: str | None = None) -> dict:
+    return _enqueue_tasks(session, audio_ids, asr_payload=validated_payload(session, fingerprint=fingerprint))
 
 
 def batch_analyze(session: Session, audio_ids: list[int]) -> dict:

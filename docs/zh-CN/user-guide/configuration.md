@@ -6,38 +6,20 @@ Audux 的核心播放、手工编辑、关键词搜索和导出不依赖 ASR、L
 保存在本地设置中。任务载荷、可移植归档与诊断包排除密钥配置字段。
 [数据库快照](data-and-security.md)包含这些设置。请勿将密钥写入提示词、元数据或日志。
 
-## 本地 Whisper
+## 配置转写服务
 
-默认 ASR 配置为：
+Lite 2.0 停止分发和运行 Whisper companion。新安装默认未配置转写服务。先自行启动兼容服务，
+在“设置 → ASR”填写基础地址、模型名和可选密钥。本机示例见下文。服务端已备好模型且推理
+不依赖外网时，可断网使用。修改地址会清空密钥并重置远程授权。
 
-```text
-asr.provider = faster_whisper
-asr.model_name = small
-asr.device = cpu
-asr.compute_type = int8
-asr.beam_size = 5
-```
+点击“发送 1 秒合成音测试连接”，只会向保存的服务发送生成的 WAV，不读取资料库。
+样音没有人声，即使服务支持时间轴也可能没有分段。批量处理前请再用短合成语音确认。
+仅有全文时可编辑和检索。逐段回听与生成整理建议需要分段。缺少服务端时间戳时，切片边界
+只能提供粗略定位。
 
-Lite 主程序不内置 faster-whisper、CTranslate2 或 PyAV。请在“设置 → ASR”下载当前平台的
-Whisper companion；下载前会用应用内置 Ed25519 公钥验证 manifest 签名，再校验 ZIP 与
-可执行文件的版本、平台、大小和 SHA-256。`small`、`medium`、
-`large-v3` 等模型权重在首次转写时下载到
-`~/.audux/models/faster-whisper/`，移除 companion 不会删除模型缓存。
-
-安装器会查找与应用版本对应的发布标签。若 v2 组件尚未发布，请使用源码和 ASR 扩展，
-构建前端后在仓库根目录运行以下命令。
-
-```bash
-uv sync --locked --extra asr
-uv run --locked --extra asr python backend/run_browser_lite.py
-```
-
-测试自建 HTTPS/loopback manifest 时，可设置 `AUDUX_WHISPER_MANIFEST_URL`；源码开发还必须
-通过 `AUDUX_WHISPER_MANIFEST_PUBLIC_KEY` 提供对应 Ed25519 公钥 PEM。manifest 旁必须存在
-同名 `.sig` 文件。正式打包版本只使用构建时内置的公钥，不读取运行时环境变量替换信任根。
-
-完全离线使用前，需要预先安装 companion 并缓存模型，或将 `asr.model_name` 指向可访问的
-本地模型目录。
+原来明确选择外部服务的用户可沿用配置。原来选择本地组件的用户升级后仍需配置，即使保存过
+外部地址也不会自动切换。旧本地任务无法改投外部服务，请核对目标后新建任务。外部任务重试
+沿用原模型和地址，并重新检查当前授权。地址已变时请新建任务。旧修订和缓存文件会保留。
 
 ## 外部 ASR
 
@@ -121,6 +103,7 @@ CUDA 或 VAD 模型。
 
 - 默认只允许 localhost、`127.0.0.0/8`、`::1` 和 `.localhost`。
 - 非本机地址必须显式启用 `asr.external.allow_remote_endpoint`。
+  取消勾选并保存后会停用远程转写。每次上传和每个后续切片都会复核授权，已发送的数据无法撤回。
 - 外部服务会收到完整音频或启用切片后的 WAV 片段，只连接可信服务。
 - 任务会保存 Provider、endpoint、模型、语言和时间戳策略快照；重试沿用该快照。
 

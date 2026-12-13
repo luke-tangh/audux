@@ -8,41 +8,23 @@ access. Provider configuration is stored locally. The configured key fields are 
 payloads, portable archives and diagnostics. [Database snapshots](data-and-security.md)
 include those settings. Keep keys out of prompts, metadata and logs.
 
-## Local Whisper
+## Set up transcription
 
-The default ASR settings are:
+Lite 2.0 stops distributing and running Whisper companion. No service is selected on a fresh install.
+Start a compatible server yourself, then open **Settings → ASR**. Enter its base URL, model and
+optional key. Use the loopback example below for offline operation with a locally provisioned
+model and a server that needs no internet access. Changing the URL clears the key and remote consent.
 
-```text
-asr.provider = faster_whisper
-asr.model_name = small
-asr.device = cpu
-asr.compute_type = int8
-asr.beam_size = 5
-```
+Choose **Test connection with a one-second synthetic tone** to send a generated WAV to the saved service.
+The test never reads library media. A successful response without segments can simply mean that
+the tone contains no speech. Check a short synthetic speech sample before a batch. Full text supports
+editing and search. Timed segments enable playback and suggestions. Chunk boundaries give only
+approximate timing when the server omits timestamps.
 
-Lite does not embed faster-whisper, CTranslate2, or PyAV. Install the Whisper
-companion for the current platform from Settings > ASR. Before installation, Audux verifies the
-manifest signature with its embedded Ed25519 public key, then checks the ZIP and executable version,
-platform, size, and SHA-256.
-
-Model weights such as `small`, `medium`, and `large-v3` are downloaded on first transcription to
-`~/.audux/models/faster-whisper/`. Removing the companion does not remove the model cache.
-
-The installer looks for the matching release tag. If v2 assets are unavailable, use the
-ASR extra in a source checkout and launch with the same extra after building the frontend.
-
-```bash
-uv sync --locked --extra asr
-uv run --locked --extra asr python backend/run_browser_lite.py
-```
-
-For a custom HTTPS or loopback manifest in source development, set
-`AUDUX_WHISPER_MANIFEST_URL` and provide its Ed25519 public-key PEM through
-`AUDUX_WHISPER_MANIFEST_PUBLIC_KEY`. A same-path `.sig` file is required. Packaged releases trust
-only the public key embedded at build time and do not accept a runtime trust-root override.
-
-For fully offline operation, install the companion and cache the model beforehand, or set
-`asr.model_name` to a reachable local model directory.
+Existing external configurations stay active. An old local selection stays unconfigured, even if
+a previously used URL was saved. Old local jobs cannot resume or retry against a service. Review the
+destination and start a new task. External retries keep the saved model and address and check current
+consent. If the address changed, create a new task. Previous revisions and cache files are preserved.
 
 ## External ASR
 
@@ -131,7 +113,8 @@ a model-invented terminal period.
 - By default, only localhost, `127.0.0.0/8`, `::1`, and `.localhost` are accepted.
 - Other addresses require explicit `asr.external.allow_remote_endpoint` consent.
 - The external service receives the complete audio or chunked WAV data. Connect only to a trusted
-  service.
+  service. Clear remote consent and wait for settings to save to disable remote transcription.
+  Audux checks consent before each upload, including subsequent chunks. Already sent audio cannot be recalled.
 - Tasks snapshot the provider, endpoint, model, language, and timestamp policy; retries reuse that
   snapshot.
 

@@ -1,3 +1,4 @@
+import { useSubmissionPreview } from "../hooks/useSubmissionPreview";
 import { useRef, useState } from "react";
 import { api } from "../api";
 import type { AITask } from "../types";
@@ -19,6 +20,7 @@ type Props = {
 
 export default function TaskPanel({ onTaskChanged, notify }: Props) {
   const dialog = useDialog();
+  const preview = useSubmissionPreview();
   const { t } = useTranslation();
   const { resolvedLanguage } = useLocale();
 
@@ -100,6 +102,7 @@ export default function TaskPanel({ onTaskChanged, notify }: Props) {
 
   async function retry(task: AITask) {
     try {
+      if (task.task_type === "transcribe" && !await preview.upload(1, task.id)) return;
       await api.retryTask(task.id);
       notify?.(t("tasks.requeued", { id: task.id }), "success");
       await load();

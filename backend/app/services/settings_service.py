@@ -16,10 +16,6 @@ from .errors import ServiceError
 ASR_SETTING_KEYS = frozenset(
     {
         "asr.provider",
-        "asr.model_name",
-        "asr.device",
-        "asr.compute_type",
-        "asr.beam_size",
         "asr.external.endpoint",
         "asr.external.model_name",
         "asr.external.api_key",
@@ -91,49 +87,28 @@ def _require_exact_keys(
 
 
 def _validate_asr_values(values: dict[str, str]) -> dict[str, str]:
+    # Accept the old complete form when saving an external service, leaving
+    # retired local settings untouched for rollback.
+    legacy = {"asr.model_name", "asr.device", "asr.compute_type", "asr.beam_size"}
+    values = {key: value for key, value in values.items() if key not in legacy}
     _require_exact_keys("ASR", values, ASR_SETTING_KEYS)
-    provider = values["asr.provider"].strip().lower()
-
-    config = {
-        "provider": provider,
-        "model_name": values["asr.model_name"],
-        "device": values["asr.device"],
-        "compute_type": values["asr.compute_type"],
-        "beam_size": values["asr.beam_size"],
-    }
-    if provider == ASR_PROVIDER_EXTERNAL:
-        config = {
-            "provider": provider,
-            "endpoint": values["asr.external.endpoint"],
-            "model_name": values["asr.external.model_name"],
-            "language": values["asr.external.language"],
-            "timestamp_policy": values["asr.external.timestamp_policy"],
-            "timeout": values["asr.external.timeout"],
-            "chunking_enabled": values["asr.external.chunking_enabled"],
-            "chunk_seconds": values["asr.external.chunk_seconds"],
-            "chunk_overlap_seconds": values[
-                "asr.external.chunk_overlap_seconds"
-            ],
-            "chunk_concurrency": values["asr.external.chunk_concurrency"],
-            "prefer_silence": values["asr.external.prefer_silence"],
-            "vad_threshold": values["asr.external.vad_threshold"],
-            "minimum_silence_ms": values[
-                "asr.external.minimum_silence_ms"
-            ],
-            "formatting_enabled": values["asr.external.formatting_enabled"],
-            "case_glossary": values["asr.external.case_glossary"],
-        }
-
+    disabled = values["asr.provider"] == "disabled"
+    if disabled:
+        values["asr.external.allow_remote_endpoint"] = "false"
+        if not values["asr.external.endpoint"].strip():
+            values["asr.external.api_key"] = ""
+            return values
+    config = {"provider": ASR_PROVIDER_EXTERNAL if disabled else values["asr.provider"], **{
+        key.removeprefix("asr.external."): value for key, value in values.items()
+        if key.startswith("asr.external.") and key != "asr.external.api_key"
+    }}
     try:
         normalized = normalize_asr_task_config(config)
     except ValueError as error:
         raise _invalid_value(str(error)) from error
 
-    if normalized["provider"] != ASR_PROVIDER_EXTERNAL:
-        if normalized["beam_size"] <= 0:
-            raise _invalid_value("asr.beam_size must be greater than 0")
-    elif (
-        _asr_privacy_warning(normalized["endpoint"])
+    if (
+        not disabled and _asr_privacy_warning(normalized["endpoint"])
         and not _setting_truthy(values["asr.external.allow_remote_endpoint"])
     ):
         raise ServiceError(
@@ -143,18 +118,9 @@ def _validate_asr_values(values: dict[str, str]) -> dict[str, str]:
         )
 
     result = dict(values)
-    result["asr.provider"] = normalized["provider"]
-    if normalized["provider"] == ASR_PROVIDER_EXTERNAL:
-        result["asr.external.endpoint"] = values["asr.external.endpoint"].strip()
-        result["asr.external.model_name"] = normalized["model_name"]
-        result["asr.external.language"] = normalized["language"]
-        result["asr.external.timestamp_policy"] = normalized["timestamp_policy"]
-        result["asr.external.timeout"] = values["asr.external.timeout"].strip()
-    else:
-        result["asr.model_name"] = normalized["model_name"]
-        result["asr.device"] = normalized["device"]
-        result["asr.compute_type"] = normalized["compute_type"]
-        result["asr.beam_size"] = str(normalized["beam_size"])
+    result["asr.provider"] = "disabled" if disabled else normalized["provider"]
+    for key in ("endpoint", "model_name", "language", "timestamp_policy", "timeout"):
+        result[f"asr.external.{key}"] = str(normalized[key])
     return result
 
 
@@ -237,6 +203,12 @@ def list_settings(session: Session) -> list[Setting]:
 
 def upsert_setting(session: Session, key: str, value: str) -> Setting:
     row = session.get(Setting, key)
+    if key == "asr.external.endpoint" and row and row.value.strip().rstrip("/") != value.strip().rstrip("/"):
+        for name, replacement in (("asr.external.allow_remote_endpoint", "false"), ("asr.external.api_key", "")):
+            previous = session.get(Setting, name)
+            if previous:
+                previous.value = replacement
+                previous.updated_at = now_iso()
 
     if row:
         row.value = value

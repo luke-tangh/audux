@@ -55,6 +55,7 @@ export type ActivityItemResponse = {
 };
 
 export type AgentCitationResponse = {
+  evidence_kind?: "segment" | "text" | "metadata";
   id: number;
   run_id: number;
   message_id: number;
@@ -118,6 +119,7 @@ export type AgentOperationItemResponse = {
 };
 
 export type AgentOperationPlanResponse = {
+  source_revisions?: Array<Record<string, number>>;
   id: number;
   run_id: number;
   status: string;
@@ -153,6 +155,13 @@ export type AgentRunResponse = {
   updated_at: string;
   message?: AgentMessageResponse | null;
   operation_plan?: AgentOperationPlanResponse | null;
+};
+
+export type AgentRunStatusResponse = {
+  id: number;
+  conversation_id: number;
+  status: "pending" | "running" | "cancel_requested" | "done" | "failed" | "canceled";
+  updated_at: string;
 };
 
 export type AgentScope = {
@@ -223,6 +232,17 @@ export type ArchiveManifestResponse = {
   schema_version: number;
   created_at: string;
   counts: Record<string, number>;
+};
+
+export type AsrProbeResponse = {
+  has_segments: boolean;
+};
+
+export type AsrUploadPreview = {
+  endpoint: string;
+  model_name: string;
+  chunking_enabled: boolean;
+  fingerprint: string;
 };
 
 export type AudioDetailResponse = {
@@ -642,16 +662,35 @@ export type OrganizationAuditEventResponse = {
   created_at: string;
 };
 
+export type OrganizationPreviewResponse = {
+  target_ids: Array<number>;
+  asr_ids: Array<number>;
+  llm_ids: Array<number>;
+  providers: Record<string, Record<string, unknown>>;
+  text_only: number;
+  character_limit: number;
+  resume_review: boolean;
+  fingerprint: string;
+};
+
 export type OrganizationProposalDecision = {
   decision: "accepted" | "rejected" | "skipped";
   edited_value?: unknown | null;
   note?: string | null;
 };
 
+export type OrganizationProposalPage = {
+  items: Array<OrganizationProposalResponse>;
+  total: number;
+  offset: number;
+  limit: number;
+};
+
 export type OrganizationProposalResponse = {
   id: number;
   run_id: number;
   audio_id: number;
+  audio_title?: string | null;
   source_transcript_id?: number | null;
   source_segment_id?: number | null;
   kind: string;
@@ -674,6 +713,7 @@ export type OrganizationRunApply = {
 };
 
 export type OrganizationRunCreate = {
+  preview_fingerprint?: string | null;
   scope?: AgentScope;
   options?: OrganizationRunOptions;
 };
@@ -821,6 +861,12 @@ export type PlaylistDetailResponse = {
 
 export type PlaylistItemAdd = {
   audio_id: number;
+};
+
+export type PlaylistItemMove = {
+  before_item_id?: number | null;
+  after_item_id?: number | null;
+  direction?: "up" | "down" | null;
 };
 
 export type PlaylistItemResponse = {
@@ -1327,15 +1373,4 @@ export type ValidationError = {
   type: string;
   input?: unknown;
   ctx?: Record<string, unknown>;
-};
-
-export type WhisperComponentResponse = {
-  status: string;
-  available: boolean;
-  source?: string | null;
-  app_version: string;
-  target: string;
-  downloaded_bytes: number;
-  total_bytes?: number | null;
-  error_message?: string | null;
 };

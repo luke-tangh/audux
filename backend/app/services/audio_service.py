@@ -2,11 +2,12 @@ from pathlib import Path
 from typing import Optional
 
 from sqlmodel import Session, select
-from sqlalchemy import case, func
+from sqlalchemy import func
 
 from ..logger import get_logger
 from ..models import (
     AITask,
+    Transcript,
     AudioItem,
     AudioTag,
     LibraryRoot,
@@ -21,7 +22,7 @@ from ..media_probe import (
     read_audio_metadata,
 )
 from ..modules.retrieval.indexes import stage_index_refresh
-from ..search import search_audio_ids_with_meta
+from ..search import ranked_audio_matches
 from ..time_utils import utc_timestamp_iso
 from .audio_deletion_service import delete_audio_item
 from .audio_query import (
@@ -77,12 +78,12 @@ def list_audio_items(
     limit: int = 100,
     offset: int = 0,
 ) -> dict:
-    search_result = search_audio_ids_with_meta(session, q) if q else None
+    matches = ranked_audio_matches(q) if q else None
 
     base_stmt = build_audio_items_stmt(
         session=session,
         q=q,
-        search_ids=search_result.ids if search_result else None,
+        matches=matches,
         tag=tag,
         tag_ids=tag_ids,
         excluded_tag_ids=excluded_tag_ids,
@@ -104,8 +105,8 @@ def list_audio_items(
             "limit": limit,
             "offset": offset,
             "has_more": False,
-            "search_limited": bool(search_result.limited) if search_result else False,
-            "search_limit": search_result.limit if search_result else None,
+            "search_limited": False,
+            "search_limit": None,
             "facets": {"tags": [], "roots": []},
         }
 
@@ -113,9 +114,8 @@ def list_audio_items(
         select(func.count()).select_from(base_stmt.subquery())
     ).scalar_one()
 
-    if q and search_result and sort == "default":
-        rank_by_id = {audio_id: index for index, audio_id in enumerate(search_result.ids)}
-        sort_clauses = (case(rank_by_id, value=AudioItem.id), AudioItem.id.asc())
+    if matches is not None and sort == "default":
+        sort_clauses = (matches.c.score, AudioItem.id.asc())
     else:
         sort_clauses = audio_sort_clauses(sort) or (
             AudioItem.updated_at.desc(),
@@ -146,8 +146,8 @@ def list_audio_items(
         "limit": limit,
         "offset": offset,
         "has_more": offset + len(rows) < int(total or 0),
-        "search_limited": bool(search_result.limited) if search_result else False,
-        "search_limit": search_result.limit if search_result else None,
+        "search_limited": False,
+        "search_limit": None,
         "facets": {
             "tags": [
                 {"id": int(tag_id), "name": name, "count": int(count)}
@@ -332,13 +332,25 @@ def get_audio_ai_suggestions(session: Session, audio_id: int) -> dict:
         select(AITask)
         .where(AITask.audio_id == audio_id)
         .where(AITask.task_type == "analyze")
+        .where(AITask.status == "done")
         .where(AITask.output_payload != None)
         .order_by(AITask.created_at.desc())
         .limit(20)
     ).all()
 
+    current = session.exec(
+        select(Transcript.id, Transcript.generated_at)
+        .where(Transcript.audio_id == audio_id, Transcript.is_current.is_(True))
+    ).first()
     for task in tasks:
         payload = parse_task_output_payload(task.output_payload)
+        if "source_revision_id" in payload:
+            if (payload["source_revision_id"], payload.get("source_revision_created_at")) != (
+                tuple(current) if current else (None, None)
+            ) or not audio.description_ai:
+                continue
+        elif current and task.created_at < current[1]:
+            continue
 
         tags = payload.get("tags", [])
         if not isinstance(tags, list):

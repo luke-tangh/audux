@@ -12,7 +12,6 @@ from build_support import (
     exe_suffix,
     onnxruntime_notice_files,
     RELEASE_ASSETS_DIR,
-    prepare_whisper_manifest_public_key,
     PROJECT_LICENSE_PATH,
     verify_bundled_certificates,
 )
@@ -41,7 +40,6 @@ def executable_icon_path(system: str | None = None) -> Path | None:
 def build_command(
     name: str,
     *,
-    whisper_public_key: Path | None = None,
     release_notices: Path | None = None,
 ) -> list[str]:
     command = [
@@ -74,13 +72,6 @@ def build_command(
             [
                 "--add-data",
                 f"{notice_file}{os.pathsep}app/assets/onnxruntime",
-            ]
-        )
-    if whisper_public_key is not None:
-        command.extend(
-            [
-                "--add-data",
-                f"{whisper_public_key}{os.pathsep}app/assets",
             ]
         )
     if release_notices is not None:
@@ -118,7 +109,6 @@ def main() -> None:
 
     executable_base = "audux-lite"
     executable_name = f"{executable_base}{exe_suffix()}"
-    whisper_public_key = prepare_whisper_manifest_public_key()
     notices_file = build_notices(
         NOTICES_PATH,
         include_python=True,
@@ -127,7 +117,6 @@ def main() -> None:
     subprocess.check_call(
         build_command(
             executable_base,
-            whisper_public_key=whisper_public_key,
             release_notices=notices_file,
         ),
         cwd=ROOT,

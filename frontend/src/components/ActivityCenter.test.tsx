@@ -1,3 +1,4 @@
+import { DialogProvider } from "./dialog/UnifiedDialog";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +13,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../api", () => ({
   api: {
+    previewUpload: vi.fn().mockResolvedValue({
+      endpoint: "http://localhost/v1", model_name: "mock", chunking_enabled: false, fingerprint: "preview"
+    }),
     listActivities: mocks.listActivities,
     retryTask: mocks.retryTask,
     cancelTask: mocks.cancelTask
@@ -45,9 +49,9 @@ describe("ActivityCenter", () => {
     const notify = vi.fn();
 
     render(
-      <LocaleProvider>
+      <LocaleProvider><DialogProvider>
         <ActivityCenter notify={notify} />
-      </LocaleProvider>
+      </DialogProvider></LocaleProvider>
     );
 
     await waitFor(() => expect(mocks.listActivities).toHaveBeenCalled());
@@ -56,6 +60,7 @@ describe("ActivityCenter", () => {
     expect(screen.getByText("Model unavailable")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /重试|Retry/ }));
 
+    fireEvent.click(await screen.findByRole("button", { name: /确认并开始|Confirm and start/ }));
     await waitFor(() => expect(mocks.retryTask).toHaveBeenCalledWith(9));
     expect(notify).toHaveBeenCalledWith(expect.any(String), "info");
   });
@@ -68,9 +73,9 @@ describe("ActivityCenter", () => {
     });
 
     const { container } = render(
-      <LocaleProvider>
+      <LocaleProvider><DialogProvider>
         <ActivityCenter />
-      </LocaleProvider>
+      </DialogProvider></LocaleProvider>
     );
 
     await waitFor(() => expect(mocks.listActivities).toHaveBeenCalled());

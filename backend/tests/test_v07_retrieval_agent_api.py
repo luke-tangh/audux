@@ -206,8 +206,8 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
             return {"choices": [{"message": {"content": "练习能改善回忆。[C1]"}}]}
 
         monkeypatch.setattr(agent_tasks.db, "engine", self.engine)
-        monkeypatch.setattr(agent_tasks, "probe_openai_compatible_capabilities", capabilities)
-        monkeypatch.setattr(agent_tasks, "call_openai_compatible_chat", complete)
+        monkeypatch.setattr("app.provider_runtime.probe_openai_compatible_capabilities", capabilities)
+        monkeypatch.setattr("app.provider_runtime.call_openai_compatible_chat", complete)
 
         with Session(self.engine) as session:
             claimed = agent_tasks.claim_next_pending_agent_run(session)
@@ -245,6 +245,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         ).json()
         assistant = next(message for message in detail["messages"] if message["role"] == "assistant")
         assert assistant["citations"] == []
+        assert assistant["content"] == agent_tasks.UNCITED_ANSWER
 
         deleted = self.client.request(
             "DELETE",
@@ -252,11 +253,3 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
-
-
-def test_agent_answer_removes_model_invented_citation_labels():
-    sources = [{"label": "C1"}, {"label": "C2"}]
-    assert agent_tasks._sanitize_answer_citations(
-        "已验证 [C1]，伪造 [C99]。",
-        sources,
-    ) == "已验证 [C1]，伪造 。"

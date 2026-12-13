@@ -1,3 +1,4 @@
+import { useSubmissionPreview } from "../hooks/useSubmissionPreview";
 import { preferenceStorage } from "../preferences";
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -83,6 +84,7 @@ function activityProgress(item: ActivityItem): number | null {
 
 export default function ActivityCenter({ onActivityChanged, notify }: Props) {
   const { t } = useTranslation();
+  const preview = useSubmissionPreview();
   const [feed, setFeed] = useState<ActivityFeed>(EMPTY_FEED);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -222,6 +224,7 @@ export default function ActivityCenter({ onActivityChanged, notify }: Props) {
   async function runAction(item: ActivityItem, action: "cancel" | "retry") {
     try {
       if (item.source === "ai" && item.source_id) {
+        if (action === "retry" && item.kind === "transcribe" && !await preview.upload(1, item.source_id)) return;
         await (action === "cancel"
           ? api.cancelTask(item.source_id)
           : api.retryTask(item.source_id));
@@ -232,14 +235,9 @@ export default function ActivityCenter({ onActivityChanged, notify }: Props) {
         await (action === "cancel"
           ? api.cancelLibraryHealthTask(item.source_id)
           : api.retryLibraryHealthTask(item.source_id));
-      } else if (item.source === "component") {
-        await (action === "cancel"
-          ? api.cancelWhisperComponentInstall()
-          : api.installWhisperComponent());
       } else if (item.source === "organization" && item.source_id) {
-        await (action === "cancel"
-          ? api.cancelOrganizationRun(item.source_id)
-          : api.retryOrganizationRun(item.source_id));
+        if (action === "cancel") await api.cancelOrganizationRun(item.source_id);
+        else if (!await preview.retryOrganization(item.source_id)) return;
       }
       notify?.(
         action === "cancel" ? t("activities.cancelRequested") : t("activities.retryRequested"),

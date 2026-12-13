@@ -163,7 +163,15 @@ def search_segments(
     normalized = query.strip()
     if not normalized:
         raise ServiceError(400, "Search query is required", "search.query_required")
-    resolved = resolve_scope(session, scope)
+    return search_resolved_segments(session, normalized, resolve_scope(session, scope), limit=limit, mode=mode)
+
+
+def search_resolved_segments(
+    session: Session, normalized: str, resolved: ResolvedScope, *, limit: int, mode: str = "auto",
+) -> dict:
+    if not normalized:
+        raise ServiceError(400, "Search query is required", "search.query_required")
+    scope = resolved.scope
     limit = max(1, min(limit, 100))
     rows = ranked_candidates(session, resolved.audio_ids, normalized, limit)
     tokens = [part.casefold() for part in normalized.split()]

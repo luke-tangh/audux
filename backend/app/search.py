@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from sqlmodel import Session
-from sqlalchemy import text
+from sqlalchemy import Float, Integer, select, text
 
 from .modules.retrieval.indexes import refresh_indexes
 
@@ -57,97 +57,46 @@ def _escape_like_query(value: str) -> str:
     )
 
 
-def _fts_search_audio_ids(
-    session: Session,
-    fts_query: str,
-) -> list[int]:
-    rows = session.execute(
-        text(
-            """
-            SELECT audio_id
-            FROM search_index
-            WHERE search_index MATCH :q
-            ORDER BY bm25(search_index, 0.0, 8.0, 5.0, 3.0, 4.0, 1.0)
-            """
-        ),
-        {"q": fts_query},
-    ).fetchall()
+def ranked_audio_matches(q: str):
+    """One row per audio, independent of the number of matches.
 
-    return [int(row[0]) for row in rows]
-
-
-def _like_search_audio_ids(
-    session: Session,
-    q: str,
-) -> list[int]:
-    pattern = f"%{_escape_like_query(q)}%"
-
-    rows = session.execute(
-        text(
-            """
-            SELECT DISTINCT audio_id
-            FROM search_index
-            WHERE title LIKE :pattern ESCAPE '\\'
-               OR author LIKE :pattern ESCAPE '\\'
-               OR description LIKE :pattern ESCAPE '\\'
-               OR tags LIKE :pattern ESCAPE '\\'
-               OR transcript LIKE :pattern ESCAPE '\\'
-            """
-        ),
-        {"pattern": pattern},
-    ).fetchall()
-
-    return [int(row[0]) for row in rows]
+    FTS5 scores are negative. Score zero keeps substring-only matches after
+    ranked matches, including CJK text inside a larger tokenizer unit.
+    """
+    return (
+        text(r"""
+            SELECT audio_id, MIN(score) AS score
+            FROM (
+                SELECT audio_id, bm25(search_index, 0, 8, 5, 3, 4, 1) AS score
+                FROM search_index WHERE search_index MATCH :fts
+                UNION ALL
+                SELECT audio_id, 0 AS score FROM search_index
+                WHERE title LIKE :pattern ESCAPE '\'
+                   OR author LIKE :pattern ESCAPE '\'
+                   OR description LIKE :pattern ESCAPE '\'
+                   OR tags LIKE :pattern ESCAPE '\'
+                   OR transcript LIKE :pattern ESCAPE '\'
+            )
+            GROUP BY audio_id
+        """)
+        .bindparams(fts=_build_safe_fts5_query(q) or '""', pattern=f"%{_escape_like_query(q.strip())}%")
+        .columns(audio_id=Integer, score=Float)
+        .subquery("matches")
+    )
 
 
 def search_audio_ids_with_meta(
-    session: Session,
-    q: str,
-    limit: int | None = None,
+    session: Session, q: str, limit: int | None = None,
 ) -> SearchResult:
-    q = q.strip()
-    if not q:
-        return SearchResult(ids=[], limited=False, limit=None)
-
-    normalized_limit = max(1, limit) if limit is not None else None
-
-    result: list[int] = []
-    seen: set[int] = set()
-    def add_ids(ids: list[int]):
-        for audio_id in ids:
-            if audio_id in seen:
-                continue
-
-            if normalized_limit is not None and len(result) >= normalized_limit:
-                return
-
-            seen.add(audio_id)
-            result.append(audio_id)
-
-    fts_query = _build_safe_fts5_query(q)
-
-    if fts_query:
-        try:
-            add_ids(_fts_search_audio_ids(session, fts_query))
-        except Exception:
-            # FTS5 可能因为 tokenizer / 特殊输入出现异常。
-            # 下面仍会使用 LIKE 作为兜底。
-            pass
-
-    # LIKE fallback is useful for substring/CJK cases, but scanning the
-    # transcript column with %query% can be expensive on large libraries.
-    # Only run it when FTS did not already fill the requested result window.
-    if normalized_limit is None or len(result) < normalized_limit:
-        try:
-            add_ids(_like_search_audio_ids(session, q))
-        except Exception:
-            pass
-
-    return SearchResult(
-        ids=result,
-        limited=False,
-        limit=None,
-    )
+    if not q.strip():
+        return SearchResult([], False, None)
+    matches = ranked_audio_matches(q)
+    statement = select(matches.c.audio_id).order_by(matches.c.score, matches.c.audio_id)
+    if limit is not None:
+        limit = max(1, limit)
+        statement = statement.limit(limit + 1)
+    ids = list(session.execute(statement).scalars())
+    return SearchResult(ids[:limit], limit is not None and len(ids) > limit, limit)
 
 
 def search_audio_ids(session: Session, q: str) -> list[int]:

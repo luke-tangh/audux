@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -20,11 +22,14 @@ from ..models import (
     TranscriptSegment,
     now_iso,
 )
+from ..task_runtime import request_cancel
 from ..schemas import AgentConversationCreate, AgentConversationUpdate, AgentRunCreate, AgentScope
 from .errors import ServiceError
 from .retrieval_service import resolve_scope, scope_payload
 from . import agent_operation_service
 
+
+UNCITED_ANSWER = "证据已变更或无法核实本次回答。请重新提问。"
 
 ACTIVE_RUN_STATUSES = {"pending", "running", "cancel_requested"}
 
@@ -103,12 +108,14 @@ def _valid_citation(session: Session, citation: AgentCitation) -> dict | None:
         return None
     if citation.segment_id is not None and citation.transcript_id is None:
         return None
-    if citation.start_seconds is not None or citation.end_seconds is not None:
+    if citation.segment_id is not None:
         if (
             citation.start_seconds is None
             or citation.end_seconds is None
+            or not math.isfinite(citation.start_seconds)
+            or not math.isfinite(citation.end_seconds)
             or citation.start_seconds < 0
-            or citation.end_seconds < citation.start_seconds
+            or citation.end_seconds <= citation.start_seconds
             or (
                 audio.duration_seconds is not None
                 and citation.end_seconds > audio.duration_seconds + 0.05
@@ -121,7 +128,8 @@ def _valid_citation(session: Session, citation: AgentCitation) -> dict | None:
             return None
         if citation.segment_id is not None:
             segment = session.get(TranscriptSegment, citation.segment_id)
-            if not segment or segment.transcript_id != revision.id:
+            if (not segment or segment.transcript_id != revision.id
+                    or not math.isfinite(segment.start_seconds) or not math.isfinite(segment.end_seconds)):
                 return None
             if (
                 citation.start_seconds is None
@@ -132,6 +140,9 @@ def _valid_citation(session: Session, citation: AgentCitation) -> dict | None:
                 return None
     return {
         **citation.model_dump(),
+        "start_seconds": citation.start_seconds if citation.segment_id else None,
+        "end_seconds": citation.end_seconds if citation.segment_id else None,
+        "evidence_kind": "segment" if citation.segment_id else "text" if citation.transcript_id else "metadata",
         "audio_title": audio.title_user or audio.title_original or audio.file_name,
     }
 
@@ -142,10 +153,13 @@ def _serialize_message(session: Session, message: AgentMessage) -> dict:
         .where(AgentCitation.message_id == message.id)
         .order_by(AgentCitation.id)
     ).all()
-    return {
-        **message.model_dump(),
-        "citations": [value for row in citations if (value := _valid_citation(session, row)) is not None],
-    }
+    valid = [value for row in citations if (value := _valid_citation(session, row)) is not None]
+    labels = set(re.findall(r"\[(C\d+)\]", message.content))
+    if message.role == "assistant" and (
+        len(valid) != len(citations) or labels != {row["label"] for row in valid}
+    ):
+        return {**message.model_dump(), "content": UNCITED_ANSWER, "citations": []}
+    return {**message.model_dump(), "citations": valid}
 
 
 def _serialize_run(run: AgentRun) -> dict:
@@ -245,6 +259,16 @@ def create_run(session: Session, conversation_id: int, payload: AgentRunCreate) 
     return _serialize_run(run)
 
 
+def get_run_status(session: Session, run_id: int) -> dict:
+    row = session.exec(
+        select(AgentRun.id, AgentRun.conversation_id, AgentRun.status, AgentRun.updated_at)
+        .where(AgentRun.id == run_id)
+    ).first()
+    if not row:
+        raise ServiceError(404, "Agent run not found", "agent.run_not_found")
+    return dict(row._mapping)
+
+
 def get_run(session: Session, run_id: int) -> dict:
     run = session.get(AgentRun, run_id)
     if not run:
@@ -266,16 +290,9 @@ def get_run(session: Session, run_id: int) -> dict:
 
 
 def cancel_run(session: Session, run_id: int) -> dict:
-    run = session.get(AgentRun, run_id)
+    run, _ = request_cancel(session, AgentRun, run_id)
     if not run:
         raise ServiceError(404, "Agent run not found", "agent.run_not_found")
-    if run.status in {"done", "failed", "canceled"}:
-        return _serialize_run(run)
-    run.status = "cancel_requested" if run.status == "running" else "canceled"
-    if run.status == "canceled":
-        run.finished_at = now_iso()
-    run.updated_at = now_iso()
-    session.add(run)
     session.commit()
     session.refresh(run)
     return _serialize_run(run)

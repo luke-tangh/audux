@@ -9,8 +9,8 @@ for any temporary exception.
 
 ## HTTPS trust and build checks
 
-Use Python 3.12.16 or later in the 3.12 series and uv 0.13.6 or later. Rebuild both
-executables after a certifi update. Packaging checks the embedded CA bundle against the
+Use Python 3.12.16 or later in the 3.12 series and uv 0.13.6 or later. Rebuild Lite
+after a certifi update. Packaging checks the embedded CA bundle against the
 installed copy and rejects the emSign ECC Root CA - G3 fingerprint. See the
 [Python guidance](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576)
 and [certifi advisory](https://github.com/certifi/python-certifi/security/advisories/GHSA-6q48-6c7w-9gw2).

@@ -9,6 +9,9 @@ import TaskPanel from "./TaskPanel";
 
 vi.mock("../api", () => ({
   api: {
+    previewUpload: vi.fn().mockResolvedValue({
+      endpoint: "http://localhost/v1", model_name: "mock", chunking_enabled: false, fingerprint: "preview"
+    }),
     listTasks: vi.fn(),
     retryTask: vi.fn(),
     cancelTask: vi.fn()
@@ -60,6 +63,7 @@ describe("TaskPanel", () => {
     const retry = await screen.findByRole("button", { name: /8/ });
     fireEvent.click(retry);
 
+    fireEvent.click(await screen.findByRole("button", { name: /确认并开始|Confirm and start/ }));
     await waitFor(() => expect(api.retryTask).toHaveBeenCalledWith(8));
     expect(onTaskChanged).toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(expect.any(String), "success");

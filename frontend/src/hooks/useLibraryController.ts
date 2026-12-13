@@ -36,8 +36,8 @@ export function useLibraryController() {
   const { tags, playlists, roots, savedViews, navigationReady, loadNavigation } = navigation;
   const {
     audioItems, setAudioItems, audioTotal, setAudioTotal, audioHasMore,
-    searchLimited, searchLimit, facets, selected, setSelected, playlistItemsRaw,
-    setPlaylistItemsRaw, smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt,
+    searchLimited, searchLimit, facets, selected, setSelected,
+    smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt,
     playbackQueueValidationToken, ensureBackendReady, loading, refreshing, loadingMore,
     loadError, initialized, startupState, startupError, refresh, retryStartup, loadMoreAudioItems
   } = useAudioPages(query, navigation, notify);
@@ -74,7 +74,6 @@ export function useLibraryController() {
   const playback = usePlaybackQueue({
     audioItems,
     setAudioItems,
-    setPlaylistItemsRaw,
     setSelected,
     ensureBackendReady,
     validationToken: playbackQueueValidationToken,
@@ -105,8 +104,6 @@ export function useLibraryController() {
 
   const playlistActions = usePlaylistActions({
     selectedPlaylistId,
-    playlistItemsRaw,
-    setPlaylistItemsRaw,
     setAudioItems,
     setAudioTotal,
     selected,

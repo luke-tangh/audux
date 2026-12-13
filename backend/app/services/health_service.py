@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 
 from ..logger import get_logger
 from ..media_probe import SUPPORTED_EXTS
+from ..task_runtime import transition
 from ..models import AudioItem, LibraryHealthTask, LibraryRoot, ScanTask, now_iso
 from .duplicate_detection_service import low_cost_duplicate_groups, run_duplicate_hash
 from .health_task_service import (
@@ -254,18 +255,14 @@ def commit_safe_relink(
 
 def run_health_task(engine, task_id: int) -> None:
     with Session(engine) as session:
-        task = session.get(LibraryHealthTask, task_id)
-        if not task or task.status == "canceled":
+        if not transition(session, LibraryHealthTask, task_id, ("pending",),
+                          status="running", started_at=now_iso()):
+            transition(session, LibraryHealthTask, task_id, ("cancel_requested",),
+                       status="canceled", finished_at=now_iso())
+            session.commit()
             return
-        if task.status == "cancel_requested":
-            _finish_task(session, task, "canceled")
-            return
-        task.status = "running"
-        task.started_at = now_iso()
-        task.updated_at = task.started_at
-        session.add(task)
         session.commit()
-        session.refresh(task)
+        task = session.get(LibraryHealthTask, task_id)
         try:
             result = (
                 _run_health_check(session, task)
