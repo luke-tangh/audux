@@ -11,6 +11,7 @@ import {
 function audio(id: number): AudioItem {
   return {
     id,
+    media_version: "fixture", cover_revision: "cover",
     file_path: `/library/${id}.mp3`,
     file_name: `${id}.mp3`,
     transcript_status: "none",
@@ -36,8 +37,9 @@ describe("playback session persistence", () => {
     const ids = Array.from({ length: MAX_PLAYBACK_QUEUE_SIZE + 10 }, (_, index) => index + 1);
     const parsed = parsePlaybackSession(
       JSON.stringify({
-        version: 1,
-        audio_ids: [0, -1, 1.5, "2", ...ids],
+        version: 2,
+        media_versions: ids.map(() => "fixture"),
+        audio_ids: ids,
         current_audio_id: -3
       })
     );
@@ -57,9 +59,11 @@ describe("playback session persistence", () => {
 
     writePlaybackSession(adapter, "session", [audio(2), audio(1)], 2);
     expect(readPlaybackSession(adapter, "session")).toEqual({
-      version: 1,
+      version: 2,
+      media_versions: ["fixture", "fixture"],
       audio_ids: [2, 1],
-      current_audio_id: 2
+      current_audio_id: 2,
+      current_index: 0
     });
 
     writePlaybackSession(adapter, "session", [], null);

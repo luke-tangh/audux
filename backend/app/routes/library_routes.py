@@ -43,6 +43,11 @@ def list_library_roots(session: Session = Depends(get_session)):
     return library_service.list_library_roots(session)
 
 
+@router.post("/library-roots/{root_id}/map/{target_id}", response_model=LibraryRootResponse)
+def map_archive_root(root_id: int, target_id: int, session: Session = Depends(get_session)):
+    return library_service.map_archive_root(session, root_id, target_id)
+
+
 @router.patch("/library-roots/{root_id}", response_model=LibraryRootResponse)
 def update_library_root(
     root_id: int,

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from .api_routes import router as api_router
 from .logger import setup_logging, get_logger
 from .db import engine, initialize_runtime_directories
+from .task_runtime import background_shutdown
 from .scanner import recover_interrupted_scan_tasks
 from .tasks import start_worker_once, stop_worker
 from .agent_tasks import start_agent_worker_once, stop_agent_worker
@@ -16,8 +17,9 @@ from .organization_tasks import (
     stop_worker as stop_organization_worker,
 )
 from .version import APP_VERSION
+from .services.audio_media_service import recover_pending_covers
 from .services.backup_service import initialize_database_with_pending_restore
-from .services.health_service import recover_interrupted_health_tasks
+from .services.health_task_service import recover_interrupted_health_tasks
 from .services.agent_service import recover_interrupted_agent_runs
 from .services.organization_run_service import recover_interrupted_runs
 from .services.errors import ServiceError
@@ -43,22 +45,25 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    background_shutdown.clear()
     initialize_runtime_directories()
     setup_logging()
     initialize_database_with_pending_restore()
     _get_or_create_local_api_token()
 
     for name, recover in (
+        ("covers", lambda: recover_pending_covers(engine)),
         ("scan", recover_interrupted_scan_tasks),
         ("health", lambda: recover_interrupted_health_tasks(engine)),
         ("agent", lambda: recover_interrupted_agent_runs(engine)),
-        ("organization", lambda: recover_interrupted_runs(engine)),
     ):
         try:
             recover()
         except Exception:
             logger.exception("Failed to recover interrupted tasks name=%s", name)
 
+    # Unclaimed uploads must be reconciled before the ASR worker may start.
+    recover_interrupted_runs(engine)
     workers = (
         (start_worker_once, stop_worker),
         (start_agent_worker_once, stop_agent_worker),
@@ -72,6 +77,7 @@ async def lifespan(_: FastAPI):
         logger.info("Audux backend started")
         yield
     finally:
+        background_shutdown.set()
         results = await asyncio.gather(
             *(stop() for stop in reversed(started)), return_exceptions=True,
         )

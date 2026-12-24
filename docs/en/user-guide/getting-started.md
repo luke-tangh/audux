@@ -33,16 +33,35 @@ Desktop support has ended. The old update check may fail. Download the Lite ZIP 
 1. Finish or cancel work, resolve any pending restore, then create and validate a database
    snapshot under Settings > Maintenance. Keep the old program and original audio. Fully quit
    the old app and its MCP processes. Never run both versions against the same library.
-2. Start Lite under the same system account. It opens schema v6 libraries from `0.9.0-beta.1`
-   and `1.0.0` in `~/.audux/` directly. No export, import or rescan is needed. If the library
-   looks empty, quit and check the account and `AUDUX_DATA_DIR` before adding any folders.
-3. Check playback positions, tags, playlists, transcript revisions, search and provider settings.
-   The old window's local theme, language, volume and queue do not transfer automatically.
-   For MCP, point the client at the new executable's full path with `--mcp` and keep the same
-   data directory.
-4. To undo changes made during the trial, [restore the old snapshot](data-and-security.md#database-snapshots-and-restore)
-   in Lite, restart manually and confirm success. Quit Lite before reopening the old app.
-   If Lite refuses to open the database, keep all files and use the version that created it.
+2. For this unreleased source build, set `AUDUX_DATA_DIR` to a new, empty directory.
+   It initializes schema v11. It cannot import v6, v7, v8, v9 or v10 libraries or snapshots, or v1, v2, v3 or v4 archives.
+3. Add your media folders and configure providers. A rescan discovers files only. To access
+   existing edits or playback history, quit this build and run the old program with its original
+   directory. Never delete the original database to resolve a startup error.
+
+### Keep edits when switching tabs
+
+Switching between Overview and Transcript keeps your draft for that audio. Save it before
+closing the panel or opening another item. If two windows edit the same metadata field, the
+later save reports a conflict and keeps the draft. Review the current values, then keep
+the draft on the latest version or discard it to load the current values. Keeping a draft
+does not save it. Check it again before saving. Edits to different fields merge.
+If the current transcript disappears, you can copy the draft before canceling the edit.
+If loading the latest version fails after a conflict, your draft stays available. Retry
+when the service is reachable. If the recording has been replaced, copy any metadata
+you need before discarding the old draft. Playback updates from the old recording are ignored.
+Editing segment text keeps chapters when timing is unchanged. Replacing the media content
+retires the current transcript. Earlier revisions remain in the history.
+
+### Scanning and renaming files
+
+The first scan reads each audio file to calculate its SHA-256 digest. This can take time
+on a large library. Normal repeat scans reuse the digest for unchanged files. A full scan
+recomputes it. A verified rename preserves the current revision and playback position.
+If analysis used the filename as the title, renaming the file invalidates the earlier result.
+If several identical copies disappear and the scanner cannot identify which one moved,
+their records stay marked as missing. Review the candidate files and confirm the correct
+link before scanning again.
 
 ### Choose folders and audio files
 
@@ -55,6 +74,10 @@ select the destination folder directly. Relinked files must stay inside a config
 after resolving links.
 
 ### Update Lite manually
+
+These steps apply to releases with compatible databases. To try the schema v11 development
+build with an older library on this computer, set `AUDUX_DATA_DIR` to a new, empty directory.
+Keep the existing directory for the older application.
 
 1. In Settings > Updates, select **Check for updates** to query GitHub for the latest stable
    release. If a newer release is available, note the archive name for your platform. If the

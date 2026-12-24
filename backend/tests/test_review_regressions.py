@@ -17,7 +17,7 @@ from app.models import (
     TranscriptSegment,
 )
 from app.providers import LLMCapabilities
-from app.schemas import AgentConversationCreate, AgentRunCreate, OrganizationRunCreate
+from app.schemas import AgentRunCreate, OrganizationRunCreate
 from app.services import (
     agent_operation_service,
     agent_service,
@@ -25,7 +25,8 @@ from app.services import (
     transcript_service,
 )
 from app.services.errors import ServiceError
-from tests.api_test_support import ApiIntegrationTest
+from tests.api_test_support import ApiIntegrationTest, confirmed_organization
+from tests.api_test_support import confirmed_conversation
 
 
 class TestReviewRegressions(ApiIntegrationTest):
@@ -82,7 +83,7 @@ class TestReviewRegressions(ApiIntegrationTest):
 
     def organize(self, **options):
         with Session(self.engine) as session:
-            run_id = runs.create_run(session, OrganizationRunCreate(options=options))["id"]
+            run_id = runs.create_run(session, confirmed_organization(session, OrganizationRunCreate(options=options)))["id"]
             assert organization_tasks.claim_next_pending_run(session).id == run_id
         asyncio.run(organization_tasks.execute_run(run_id))
         with Session(self.engine) as session:
@@ -163,7 +164,7 @@ class TestReviewRegressions(ApiIntegrationTest):
                     source_transcript_id=None,
                     source_segment_id=None,
                     original_value=None,
-                    proposed_value={"name": f"generated-{i}"},
+                    proposed_value={"name": f"generated-{i}", "tag_id": None, "matches_existing": False},
                     evidence=[],
                 )
                 item.status = "accepted"
@@ -175,7 +176,7 @@ class TestReviewRegressions(ApiIntegrationTest):
         response = self.client.post(
             f"/organization-runs/{run_id}/apply",
             headers=self.headers,
-            json={"categories": ["tag", "description"]},
+            json={**self.review_params(run_id), "categories": ["tag", "description"]},
         )
         assert response.status_code == 409
         assert response.json()["detail"]["code"] == "organization.description_conflict"
@@ -189,7 +190,7 @@ class TestReviewRegressions(ApiIntegrationTest):
     def test_review_resume_and_invalidation_do_not_resubmit_or_block_restore(self):
         run_id = self.suggestions()["id"]
         with Session(self.engine) as session:
-            runs.cancel_run(session, run_id)
+            runs.cancel_run(session, run_id, expected_attempt=1)
             preview = runs.preview_retry(session, run_id)
             assert preview["resume_review"] and not preview["llm_ids"] and not preview["asr_ids"]
             assert (
@@ -211,7 +212,7 @@ class TestReviewRegressions(ApiIntegrationTest):
         run = self.suggestions()
         base = f"/organization-runs/{run['id']}"
         assert (
-            self.client.request("DELETE", base + "?confirm=true", headers=self.headers).status_code
+            self.client.request("DELETE", base + "?confirm=true", json=self.deletion_params(base), headers=self.headers).status_code
             == 409
         )
         proposal = run["proposals"][0]
@@ -220,38 +221,38 @@ class TestReviewRegressions(ApiIntegrationTest):
                 "PATCH",
                 f"/organization-proposals/{proposal['id']}",
                 headers=self.headers,
-                json={"decision": "accepted"},
+                json={**self.review_params(proposal_id=proposal["id"]), "decision": "accepted"},
             ).status_code
             == 200
         )
         assert (
             self.client.post(
-                base + "/apply", headers=self.headers, json={"categories": ["description"]}
+                base + "/apply", headers=self.headers, json={**self.review_params(run["id"]), "categories": ["description"]}
             ).status_code
             == 200
         )
-        assert self.client.request("DELETE", base, headers=self.headers).status_code == 400
+        assert self.client.request("DELETE", base, json=self.deletion_params(base), headers=self.headers).status_code == 400
         transcript = f"/audio-items/{self.audio_id}/transcript"
-        blocked = self.client.request("DELETE", transcript, headers=self.headers)
+        blocked = self.client.request("DELETE", transcript, json=self.deletion_params(transcript), headers=self.headers)
         assert blocked.status_code == 409
         assert blocked.json()["detail"]["params"] == {"run_id": run["id"]}
         assert (
-            self.client.request("DELETE", base + "?confirm=true", headers=self.headers).status_code
+            self.client.request("DELETE", base + "?confirm=true", json=self.deletion_params(base), headers=self.headers).status_code
             == 200
         )
         with Session(self.engine) as session:
             assert session.get(AudioItem, self.audio_id).description_user == "proposed"
             assert session.get(OrganizationRun, run["id"]) is None
             assert session.exec(select(Transcript)).one().is_current
-        assert self.client.request("DELETE", transcript, headers=self.headers).status_code == 200
+        assert self.client.request("DELETE", transcript, json=self.deletion_params(transcript), headers=self.headers).status_code == 200
         assert (self.root_path / "fixtures" / "first.wav").exists()
 
     def ask(self):
         self.llm()
         with Session(self.engine) as session:
-            conversation = agent_service.create_conversation(session, AgentConversationCreate())
+            conversation = agent_service.create_conversation(session, confirmed_conversation(session))
             run = agent_service.create_run(
-                session, conversation["id"], AgentRunCreate(content="syntheticmarker")
+                session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content="syntheticmarker")
             )
             assert agent_tasks.claim_next_pending_agent_run(session).id == run["id"]
         asyncio.run(agent_tasks.execute_agent_run(run["id"]))
@@ -286,7 +287,7 @@ class TestReviewRegressions(ApiIntegrationTest):
             assert session.get(AudioItem, self.audio_id).title_user != "suggested"
             assert agent_operation_service.get_plan(session, plan["id"])["status"] == "failed"
             assert agent_service.create_run(
-                session, run["conversation_id"], AgentRunCreate(content="again")
+                session, run["conversation_id"], AgentRunCreate(expected_scope_revision=agent_service.get_conversation(session, run["conversation_id"])["scope_revision"], content="again")
             )
 
     @pytest.mark.parametrize("case", ["reversed", "mixed", "invented", "text", "metadata"])
@@ -319,7 +320,7 @@ class TestReviewRegressions(ApiIntegrationTest):
 
     def test_old_tasks_and_changed_destinations_never_redirect(self, monkeypatch):
         self.asr()
-        preview = self.client.get("/asr/preview", headers=self.headers).json()
+        preview = self.upload_params(audio_id=self.audio_id)
         with Session(self.engine) as session:
             session.get(Setting, "asr.external.endpoint").value = "http://127.0.0.1:3/v1"
             old = AITask(
@@ -339,7 +340,7 @@ class TestReviewRegressions(ApiIntegrationTest):
         asyncio.run(tasks._worker_iteration())
         with Session(self.engine) as session:
             assert session.get(AITask, task_id).status == "failed"
-        assert self.client.post(f"/ai-tasks/{task_id}/retry", headers=self.headers).status_code == 400
+        assert self.client.post(f"/ai-tasks/{task_id}/retry?expected_attempt=0", headers=self.headers).status_code == 400
         route = f"/audio-items/{self.audio_id}/transcribe"
         assert (
             self.client.post(
@@ -360,20 +361,25 @@ class TestReviewRegressions(ApiIntegrationTest):
                 source_transcript_id=None,
                 source_segment_id=None,
                 original_value=None,
-                proposed_value={"name": "synthetic"},
+                proposed_value={"name": "synthetic", "tag_id": None, "matches_existing": False},
                 evidence=[],
             )
             item.status = "accepted"
             session.commit()
         result = self.client.post(
-            f"/organization-runs/{run_id}/apply", headers=self.headers, json={"categories": ["tag"]}
+            f"/organization-runs/{run_id}/apply", headers=self.headers, json={**self.review_params(run_id), "categories": ["tag"]}
         ).json()
         assert result["current_stage"] == "review"
         with Session(self.engine) as session:
-            runs.cancel_run(session, run_id)
+            runs.cancel_run(session, run_id, expected_attempt=1)
             assert runs.preview_retry(session, run_id)["resume_review"]
-            result = runs.retry_run(session, run_id)
+            result = runs.retry_run(session, run_id, fingerprint=runs.preview_retry(session, run_id)["fingerprint"])
             assert result["status"] == "awaiting_review"
+            assert result["attempt"] == 2
+            review = next(step for step in result["steps"] if step["stage"] == "review")
+            assert review["status"] == "running" and review["finished_at"] is None
+            with pytest.raises(ServiceError, match="attempt changed"):
+                runs.cancel_run(session, run_id, expected_attempt=1)
             assert result["proposal_counts"] == {"pending": 1, "applied": 1}
             assert organization_tasks.claim_next_pending_run(session) is None
         assert len(self.calls) == 1
@@ -382,14 +388,16 @@ class TestReviewRegressions(ApiIntegrationTest):
     def test_queued_external_asr_checks_destination_again_at_execution_and_retry(
         self, reason, monkeypatch
     ):
-        from app.modules.transcript.admission import stage_transcription
+        from app.modules.transcript.admission import preview_file, stage_transcription
+        from app.services.media_paths import configured_media_roots
 
         self.asr()
         self.add_setting("asr.external.allow_remote_endpoint", "true")
         with Session(self.engine) as session:
             session.get(Setting, "asr.external.endpoint").value = "https://asr.example.test/v1"
             session.commit()
-            task = stage_transcription(session, self.audio_id)
+            expected = preview_file(configured_media_roots(session), session.get(AudioItem, self.audio_id))
+            task = stage_transcription(session, self.audio_id, expected=expected)
             assert "api_key" not in task.input_payload
             task_id = task.id
             session.commit()
@@ -406,7 +414,7 @@ class TestReviewRegressions(ApiIntegrationTest):
         asyncio.run(tasks._worker_iteration())
         with Session(self.engine) as session:
             assert session.get(AITask, task_id).status == "failed"
-        retry = self.client.post(f"/ai-tasks/{task_id}/retry", headers=self.headers)
+        retry = self.client.post(f"/ai-tasks/{task_id}/retry?expected_attempt=0", headers=self.headers)
         assert retry.status_code in (400, 409)
         assert retry.json()["detail"]["code"] == (
             "security.remote_asr_not_allowed" if reason == "consent" else "asr.destination_changed"
@@ -439,7 +447,7 @@ class TestReviewRegressions(ApiIntegrationTest):
                 self.add_setting("asr.provider", "external")
                 self.add_setting("asr.external.endpoint", f"http://127.0.0.1:{server.server_port}/v1")
                 self.add_setting("asr.external.model_name", "offline")
-                assert self.client.get("/asr/preview", headers=self.headers).status_code == 200
+                assert self.upload_params(audio_id=self.audio_id)
                 assert not uploads
                 response = self.client.post("/asr/probe", headers=self.headers)
                 assert response.json() == {"has_segments": True}

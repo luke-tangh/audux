@@ -1,6 +1,6 @@
 import { usePathPicker } from "../../hooks/usePathPicker";
 import type { LibraryRoot, Playlist, ScanTask } from "../../types";
-import { Button, CheckboxField, PanelCard, TextField } from "../ui";
+import { Button, CheckboxField, PanelCard, SelectField, TextField } from "../ui";
 import { scanProgress } from "./settingsUtils";
 import { useTranslation } from "react-i18next";
 import { localizedStoredError } from "../../i18n/errors";
@@ -14,6 +14,7 @@ type LibrarySettingsTabProps = {
   playlists: Playlist[];
   onPathChange: (value: string) => void;
   onAddRoot: () => void;
+  onMapRoot: (root: LibraryRoot, target: LibraryRoot) => void;
   onToggleRoot: (root: LibraryRoot, isEnabled: boolean) => void;
   onRemoveRoot: (root: LibraryRoot) => void;
   onScan: (rootId: number) => void;
@@ -30,6 +31,7 @@ export default function LibrarySettingsTab({
   playlists,
   onPathChange,
   onAddRoot,
+  onMapRoot,
   onToggleRoot,
   onRemoveRoot,
   onScan,
@@ -38,6 +40,7 @@ export default function LibrarySettingsTab({
   onDeletePlaylist
 }: LibrarySettingsTabProps) {
   const { t } = useTranslation();
+  const localRoots = roots.filter(root => !root.path.startsWith("audux-archive://"));
   const picker = usePathPicker("folder", onPathChange);
   return (
     <div className="settings-grid-layout">
@@ -66,7 +69,31 @@ export default function LibrarySettingsTab({
         <p className="muted">{t("library.folderPathExamples")}</p>
         {roots.length === 0 && <p className="muted">{t("settings.library.noRoots")}</p>}
 
-        {roots.map((root) => (
+        {roots.map((root) => root.path.startsWith("audux-archive://") ? (
+          <div key={root.id} className="root-card">
+            <div>
+              <strong>#{root.id} · {root.path.split("/").pop()}</strong>
+              <span>{t("settings.library.unmapped")}</span>
+            </div>
+            <SelectField
+              label={t("settings.library.map")}
+              hideLabel
+              value=""
+              disabled={!localRoots.length}
+              options={[
+                { value: "", label: t("settings.library.map"), disabled: true },
+                ...localRoots.map(row => ({ value: String(row.id), label: row.path }))
+              ]}
+              onValueChange={value => {
+                const target = localRoots.find(row => row.id === Number(value));
+                if (target) onMapRoot(root, target);
+              }}
+            />
+            <Button variant="danger" onClick={() => onRemoveRoot(root)}>
+              {t("common.actions.remove")}
+            </Button>
+          </div>
+        ) : (
           <div key={root.id} className={`root-card ${root.is_enabled ? "" : "disabled"}`}>
             <div>
               <strong>{root.path}</strong>

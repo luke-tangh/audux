@@ -10,6 +10,7 @@ const savedView: SavedView = {
   id: 10,
   name: "待整理",
   schema_version: 1,
+  query_revision: "initial",
   sort_order: 0,
   created_at: "2026-08-10T00:00:00Z",
   updated_at: "2026-08-10T00:00:00Z",

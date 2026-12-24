@@ -68,8 +68,7 @@ class TestExternalAsrFullChain(ApiIntegrationTest):
         }
 
         for key, value in settings.items():
-            response = self.put_setting(key, value)
-            assert response.status_code == 200, response.text
+            self.add_setting(key, value)
 
         library = self.root_path / "library"
         root_response = self.client.post(
@@ -94,6 +93,7 @@ class TestExternalAsrFullChain(ApiIntegrationTest):
 
         enqueue = self.client.post(
             f"/audio-items/{audio.id}/transcribe",
+            params=self.upload_params(audio_id=audio.id),
             headers=self.auth_headers(include_client=True),
         )
         assert enqueue.status_code == 200, enqueue.text
@@ -113,7 +113,8 @@ class TestExternalAsrFullChain(ApiIntegrationTest):
         assert captured['path'] == '/v1/audio/transcriptions'
         assert captured['authorization'] == 'Bearer mock-asr-secret'
         assert 'multipart/form-data' in captured['content_type']
-        assert b'filename="complete-chain.mp3"' in captured['body']
+        assert b'filename="audio.mp3"' in captured['body']
+        assert audio_path.name.encode() not in captured["body"]
         assert b'mock-audio-binary-content' in captured['body']
         assert b'mock-asr-request-model' in captured['body']
         assert b'verbose_json' in captured['body']

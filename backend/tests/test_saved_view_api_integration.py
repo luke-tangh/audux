@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from sqlmodel import Session
 
 from app.models import LibraryRoot, Playlist, PlaylistItem, SavedView, Tag
@@ -55,6 +56,8 @@ class TestSavedViewApi(ApiIntegrationTest):
             f"/saved-views/{first['id']}",
             {
                 "name": "需要整理",
+                "expected_name": first["name"],
+                "expected_query_revision": first["query_revision"],
                 "query": query_payload(view="missingDescription", q=""),
             },
         )
@@ -72,22 +75,68 @@ class TestSavedViewApi(ApiIntegrationTest):
 
         reorder_response = self.mutate(
             "PATCH",
-            "/saved-views/reorder",
-            {"view_ids": [copied["id"], first["id"]]},
+            f"/saved-views/{copied['id']}/position",
+            {"direction": "up", "expected_neighbor_id": first["id"]},
         )
         assert reorder_response.status_code == 200, reorder_response.text
-        assert [row["id"] for row in reorder_response.json()] == [
-            copied["id"],
-            first["id"],
-        ]
+        assert reorder_response.json() == {"ok": True}
 
         listed = self.client.get("/saved-views", headers=self.auth_headers())
         assert listed.status_code == 200
         assert [row["id"] for row in listed.json()] == [copied["id"], first["id"]]
 
-        deleted = self.mutate("DELETE", f"/saved-views/{copied['id']}")
+        deleted = self.mutate("DELETE", f"/saved-views/{copied['id']}", {
+            "expected_name": copied["name"], "expected_query_revision": copied["query_revision"]})
         assert deleted.status_code == 200
         assert deleted.json() == {"ok": True}
+
+    def test_concurrent_filters_and_renames_are_independent(self):
+        row = self.mutate("POST", "/saved-views", {"name": "A", "query": query_payload()}).json()
+        path = f"/saved-views/{row['id']}"
+        def edit(**data):
+            return self.mutate("PATCH", path, data)
+        assert edit(query=query_payload(q="one")).status_code == 422
+        renamed = edit(name="B", expected_name="A").json()
+        assert renamed["query_revision"] == row["query_revision"]
+        first = edit(query=query_payload(q="one"), expected_query_revision=row["query_revision"]).json()
+        for name, version in [("A", first["query_revision"]), ("B", row["query_revision"])]:
+            assert self.mutate("DELETE", path, {
+                "expected_name": name, "expected_query_revision": version}).status_code == 409
+        assert first["name"] == "B" and first["query_revision"] != row["query_revision"]
+        stale = edit(query=query_payload(view="favorites"), expected_query_revision=row["query_revision"])
+        assert stale.status_code == 409 and stale.json()["detail"]["code"] == "saved_view.query_changed"
+        assert edit(name="C", expected_name="A").status_code == 409
+        latest = self.client.get("/saved-views", headers=self.auth_headers()).json()[0]
+        assert latest["name"] == "B" and latest["query"]["q"] == "one"
+        assert edit(query=query_payload(q="two"), expected_query_revision=latest["query_revision"]).status_code == 200
+
+    @pytest.mark.parametrize("count", [199, 200, 201])
+    def test_one_step_move_checks_adjacent_view_even_after_other_edits(self, count):
+        with Session(self.engine) as s:
+            s.add_all([
+                SavedView(name=str(i), query_json=json.dumps(query_payload()), sort_order=i // 2)
+                for i in range(count)
+            ])
+            s.commit()
+
+        def ids():
+            return [row["id"] for row in self.client.get("/saved-views", headers=self.auth_headers()).json()]
+
+        before = ids()
+        a, b = before[-2:]
+        extra = self.mutate("POST", "/saved-views", {"name": "more", "query": query_payload()}).json()["id"]
+        def move(direction, neighbor):
+            return self.mutate("PATCH", f"/saved-views/{b}/position",
+                               {"direction": direction, "expected_neighbor_id": neighbor})
+        assert move("up", a).status_code == 200
+        assert move("up", a).status_code == 409
+        assert ids() == [*before[:-2], b, a, extra]
+        assert move("down", a).status_code == 200
+        view = next(row for row in self.client.get("/saved-views", headers=self.auth_headers()).json() if row["id"] == a)
+        assert self.mutate("DELETE", f"/saved-views/{a}", {
+            "expected_name": view["name"], "expected_query_revision": view["query_revision"]}).status_code == 200
+        assert move("up", a).status_code == 409
+        assert ids() == [*before[:-2], b, extra]
 
     def test_accepts_ai_failed_as_a_file_filter(self):
         created = self.mutate(

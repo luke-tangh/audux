@@ -13,6 +13,7 @@ type Props = {
   q: string;
   isLoading?: boolean;
   isRefreshing?: boolean;
+  batchDisabled?: boolean;
   loadError?: string;
   onOpenSettings: () => void;
   onClearFilters: () => void;
@@ -22,7 +23,7 @@ type Props = {
   hasMore?: boolean;
   isLoadingMore?: boolean;
   onLoadMore?: () => void;
-  selectedId?: number;
+  selectedItem?: AudioItem | null;
   selectionMode: boolean;
   selectedAudioIds: ReadonlySet<number>;
   onSelect: (item: AudioItem) => void;
@@ -273,6 +274,7 @@ export default function AudioList({
   q,
   isLoading = false,
   isRefreshing = false,
+  batchDisabled = false,
   loadError,
   onOpenSettings,
   onClearFilters,
@@ -282,7 +284,7 @@ export default function AudioList({
   hasMore,
   isLoadingMore,
   onLoadMore,
-  selectedId,
+  selectedItem,
   selectionMode,
   selectedAudioIds,
   onSelect,
@@ -332,8 +334,10 @@ export default function AudioList({
     return items.find((item) => item.playlist_item_id === draggedPlaylistItemId);
   }
 
-  const selectedRowIndex =
-    selectedId !== undefined ? items.findIndex((item) => item.id === selectedId) : -1;
+  const selectedRowIndex = selectedItem ? items.findIndex(item =>
+    item.id === selectedItem.id && item.media_version === selectedItem.media_version &&
+    (item.playlist_item_id == null || item.playlist_item_id === selectedItem.playlist_item_id)
+  ) : -1;
   const selectedCount = selectedAudioIds.size;
   const selectableItems = items.slice(0, MAX_BATCH_SELECTION);
   const allLoadedSelected =
@@ -398,6 +402,7 @@ export default function AudioList({
               </Button>
               <ActionMenu
                 className="list-process-menu"
+                disabled={batchDisabled || isRefreshing}
                 size="sm"
                 variant="tonal"
                 label={t("topbar.processResults", { count: totalCount || items.length })}
@@ -530,7 +535,7 @@ export default function AudioList({
             !selectionMode && canReorderPlaylist && item.playlist_item_id
           );
           const description = displayDescription(item);
-          const rowIsSelected = selectedId === item.id;
+          const rowIsSelected = selectedRowIndex === index;
           const rowIsBatchSelected = selectedAudioIds.has(item.id);
           const rowIsTabbable =
             rowIsSelected || (selectedRowIndex < 0 && index === 0);

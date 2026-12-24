@@ -11,15 +11,16 @@ type Props = {
   queue: AudioItem[];
   queueIndex: number;
   playRequestId: number;
+  playStartSeconds?: number;
   canPrevious: boolean;
   canNext: boolean;
   onPrevious: () => void;
-  onNext: () => void;
+  onNext: (source: "ended" | "manual") => void;
   onQueueSelect: (index: number) => void;
   onQueueRemove: (index: number) => void;
   onQueueMove: (sourceIndex: number, targetIndex: number) => void;
   onQueueClear: () => void;
-  onPositionSaved: (audioId: number, position: number) => void;
+  onPositionSaved: (audioId: number, position: number, mediaVersion: string) => void;
 };
 
 export default function PlayerBar({
@@ -28,6 +29,7 @@ export default function PlayerBar({
   queue,
   queueIndex,
   playRequestId,
+  playStartSeconds,
   canPrevious,
   canNext,
   onPrevious,
@@ -41,8 +43,9 @@ export default function PlayerBar({
   const player = usePlayerController({
     audio,
     playRequestId,
+    playStartSeconds,
     canNext,
-    onNext,
+    onNext: () => onNext("ended"),
     onPositionSaved
   });
   useImperativeHandle(beforeQuitRef, () => player.prepareForQuit);
@@ -62,8 +65,10 @@ export default function PlayerBar({
       className={`player-dock ${audio ? "has-audio" : queue.length ? "queued" : "empty"}`}
     >
       <audio
+        key={JSON.stringify([audio?.id, audio?.media_version, playRequestId])}
         ref={player.audioRef}
-        onPlay={player.handleAudioPlay}
+        onPlaying={player.handleAudioPlay}
+        onError={player.handleAudioError}
         onPause={(event) => player.handleAudioPause(event.currentTarget.currentTime)}
         onTimeUpdate={(event) => player.handleTimeUpdate(event.currentTarget.currentTime)}
         onLoadedMetadata={(event) => player.handleLoadedMetadata(event.currentTarget.duration || 0)}
@@ -81,7 +86,7 @@ export default function PlayerBar({
         duration={safeDuration}
         progress={progress}
         onPrevious={onPrevious}
-        onNext={onNext}
+        onNext={() => onNext("manual")}
         onToggle={player.toggle}
         onSeek={player.seek}
       />

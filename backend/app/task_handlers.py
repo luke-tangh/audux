@@ -1,5 +1,6 @@
-import hashlib
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from sqlmodel import Session, select
 
@@ -7,6 +8,9 @@ from . import db
 from .ai_client import get_ai_message_content, parse_ai_json_content
 from .asr_config import resolve_asr_task_config
 from .models import AITask, AudioItem, Transcript, now_iso
+from .modules.jobs import analysis
+from .modules.jobs.inputs import check_media, file_stamp
+from .modules.library.media import snapshot_file, verified_digest
 from .modules.retrieval.indexes import stage_index_refresh
 from .modules.transcript.admission import checked_media_path
 from .provider_runtime import ChatProvider, transcription_provider
@@ -16,12 +20,11 @@ from .services.transcript_service import create_transcript_revision
 from .settings_reader import get_setting
 from .task_heartbeat import run_with_task_heartbeat as _run_with_task_heartbeat
 from .task_repository import (
-    TaskCanceled,
     TaskSnapshot,
     _is_task_canceled_by_id,
     complete_task,
 )
-from .task_runtime import run_blocking, transition
+from .task_runtime import TaskCanceled, finalize_with_retry, run_blocking, transition
 
 
 def _running_audio(session: Session, task: TaskSnapshot) -> AudioItem:
@@ -30,32 +33,77 @@ def _running_audio(session: Session, task: TaskSnapshot) -> AudioItem:
     audio = session.get(AudioItem, task.audio_id)
     if not audio:
         raise ValueError("Audio not found")
+    check_media(audio, task.input_payload)
     return audio
 
 
-def _prepare_transcription(task: TaskSnapshot) -> str:
+def _verify_file(
+    task: TaskSnapshot, directory: Path | None = None
+) -> tuple[list[int], str, Path]:
+    with Session(db.engine) as session:
+        audio = session.get(AudioItem, task.audio_id)
+        if not audio:
+            raise TaskCanceled()
+        path = checked_media_path(session, audio)
+        check_media(audio, task.input_payload)
+        stamp = file_stamp(path)
+        target = directory / ("audio" + path.suffix) if directory else path
+        digest = (
+            snapshot_file(path, target, stamp) if directory else verified_digest(path)
+        )
+        if (audio.content_sha256 and audio.content_sha256 != digest) or (
+            not audio.content_sha256 and stamp != task.input_payload.get("file_stamp")
+        ):
+            raise ServiceError(
+                409, "Media changed since admission", "audio.media_changed"
+            )
+        return stamp, digest, target
+
+
+def _prepare_transcription(task: TaskSnapshot, directory: Path) -> str:
+    stamp, digest, target = _verify_file(task, directory)
     with Session(db.engine) as session, session.begin():
         audio = _running_audio(session, task)
         path = checked_media_path(session, audio)
+        if file_stamp(path) != stamp:
+            raise ServiceError(
+                409, "Media changed before reading", "audio.media_changed"
+            )
+        audio.content_sha256 = digest
         audio.transcript_status = "running"
         audio.updated_at = now_iso()
-        return str(path)
+        return str(target)
 
 
 async def handle_transcribe_task(task: TaskSnapshot):
-    file_path = await run_blocking(_prepare_transcription, task)
-    config = resolve_asr_task_config(task.input_payload)
-    provider = transcription_provider(config, lambda: _is_task_canceled_by_id(task.id))
-    result = await _run_with_task_heartbeat(task.id, provider.transcribe(file_path, config=config))
-    await run_blocking(_publish_transcript, task, config, result)
+    with TemporaryDirectory(prefix="audux-asr-") as directory:
+        file_path = await run_blocking(_prepare_transcription, task, Path(directory))
+        config = resolve_asr_task_config(task.input_payload)
+        config["provider_revision"] = task.input_payload["provider_revision"]
+        provider = transcription_provider(
+            config, lambda: _is_task_canceled_by_id(task.id)
+        )
+        result = await _run_with_task_heartbeat(
+            task.id, provider.transcribe(file_path, config=config)
+        )
+    await finalize_with_retry(_publish_transcript, task, config, result)
 
 
 def _publish_transcript(task: TaskSnapshot, asr_config: dict, result: dict):
+    stamp, digest, _ = _verify_file(task)
     with Session(db.engine) as session, session.begin():
         audio = _running_audio(session, task)
+        if (
+            audio.content_sha256 != digest
+            or file_stamp(checked_media_path(session, audio)) != stamp
+        ):
+            raise ServiceError(
+                409, "Media changed before publication", "audio.media_changed"
+            )
         revision = create_transcript_revision(
             session,
             audio,
+            publishing_task_id=task.id,
             language=result.get("language"),
             full_text=result["full_text"],
             model_name=result.get("model_name"),
@@ -69,7 +117,9 @@ def _publish_transcript(task: TaskSnapshot, asr_config: dict, result: dict):
         complete_task(session, task.id, {"revision_id": revision.id})
 
 
-def _build_analyze_prompt(audio_context: dict, transcript_text: str, output_language: str = "auto") -> str:
+def _build_analyze_prompt(
+    audio_context: dict, transcript_text: str, output_language: str = "auto"
+) -> str:
     language_instruction = {
         "zh-CN": "description 和 tags 使用简体中文，language 返回 zh。",
         "en": "Use English for description and tags, and return en for language.",
@@ -118,45 +168,38 @@ language: {audio_context["language"]}
 """
 
 
-def _analysis_metadata(audio: AudioItem) -> dict:
-    return {
-        "title": audio.title_user or audio.title_original or audio.file_name,
-        "author": audio.author_user or audio.author_original or "",
-        "album": audio.album_user or audio.album_original or "",
-        "existing_description": audio.description_user or audio.description_original or "",
-        "duration_seconds": audio.duration_seconds,
-        "language": audio.language or "",
-    }
-
-
-def _analysis_source(audio_context: dict, transcript: Transcript | None) -> dict:
-    metadata = json.dumps(audio_context, sort_keys=True).encode()
-    return {
-        "source_revision_id": transcript.id if transcript else None,
-        "source_revision_created_at": transcript.generated_at if transcript else None,
-        "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
-    }
-
-
 def _prepare_analysis(task: TaskSnapshot) -> tuple[ChatCompletionProvider, str, dict]:
     with Session(db.engine) as session, session.begin():
         audio = _running_audio(session, task)
         audio_id = task.audio_id
-        provider = ChatProvider.load(session, lambda: _is_task_canceled_by_id(task.id))
+        provider = ChatProvider.load(
+            session,
+            lambda: _is_task_canceled_by_id(task.id),
+            expected_revision=task.input_payload["provider_revision"],
+        )
         output_language = get_setting(session, "ai.output_language", "auto")
         transcript = session.exec(
-            select(Transcript).where(Transcript.audio_id == audio_id).where(Transcript.is_current.is_(True))
+            select(Transcript)
+            .where(Transcript.audio_id == audio_id)
+            .where(Transcript.is_current.is_(True))
         ).first()
 
         transcript_text = transcript.full_text if transcript else ""
-        transcript_text = transcript_text[:12000]
+        transcript_text = transcript_text[: analysis.LIMITS["transcript"]]
 
-        audio_context = _analysis_metadata(audio)
-        source = _analysis_source(audio_context, transcript)
+        audio_context = analysis.metadata(audio)
+        source = analysis.source(
+            audio, (transcript.id, transcript.generated_at) if transcript else None
+        )
+        analysis.require_source(task.input_payload.get("source"), source)
 
         audio.ai_status = "running"
         audio.updated_at = now_iso()
-        return provider, _build_analyze_prompt(audio_context, transcript_text, output_language), source
+        return (
+            provider,
+            _build_analyze_prompt(audio_context, transcript_text, output_language),
+            source,
+        )
 
 
 async def handle_analyze_task(task: TaskSnapshot):
@@ -174,7 +217,9 @@ async def handle_analyze_task(task: TaskSnapshot):
         ),
     )
 
-    await run_blocking(_publish_analysis, task, source, get_ai_message_content(response))
+    await finalize_with_retry(
+        _publish_analysis, task, source, get_ai_message_content(response)
+    )
 
 
 def _publish_analysis(task: TaskSnapshot, source: dict, content: str) -> None:
@@ -202,7 +247,7 @@ def _publish_analysis(task: TaskSnapshot, source: dict, content: str) -> None:
     tags = parsed.get("tags", [])
     language = parsed.get("language")
 
-    if language is not None and not isinstance(language, str):
+    if not isinstance(language, str) or len(language) > 64:
         language = None
 
     if not description or not isinstance(description, str):
@@ -230,13 +275,9 @@ def _publish_analysis(task: TaskSnapshot, source: dict, content: str) -> None:
 
     with Session(db.engine) as session, session.begin():
         audio = _running_audio(session, task)
-        current = session.exec(
-            select(Transcript).where(Transcript.audio_id == audio_id, Transcript.is_current.is_(True))
-        ).first()
-        if _analysis_source(_analysis_metadata(audio), current) != source:
-            raise ServiceError(
-                409, "Analysis source changed. Retry with current content.", "ai.source_changed"
-            )
+        analysis.require_source(source, analysis.current_source(session, audio))
+        audio.analysis_task_id = task_id
+        audio.analysis_attempt = session.get(AITask, task_id).retry_count
         audio.description_ai = description
         audio.language = audio.language or language
         audio.ai_status = "done"
@@ -248,6 +289,7 @@ def _publish_analysis(task: TaskSnapshot, source: dict, content: str) -> None:
             task_id,
             {
                 **source,
+                "published_metadata": analysis.digest(analysis.metadata(audio)),
                 "description": description,
                 "tags": normalized_tags,
                 "language": language,

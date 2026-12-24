@@ -1,5 +1,6 @@
 import base64
 import hashlib
+from uuid import uuid4
 from pathlib import Path
 from typing import Optional
 
@@ -136,7 +137,7 @@ def safe_calculate_file_hash(
 
 
 def read_audio_metadata(path: Path) -> dict:
-    metadata = {
+    metadata: dict[str, str | int | float | None] = {
         "title_original": None,
         "author_original": None,
         "album_original": None,
@@ -200,15 +201,17 @@ def save_cover_bytes(audio_id: int, data: bytes, mime: Optional[str]) -> Optiona
 
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
 
-    for old in COVERS_DIR.glob(f"audio_{audio_id}.*"):
-        try:
-            old.unlink()
-        except Exception:
-            pass
-
+    # Publish a new file. Only the caller knows when the old reference is retired.
     ext = _cover_ext_from_mime(mime)
-    out = COVERS_DIR / f"audio_{audio_id}{ext}"
-    out.write_bytes(data)
+    out = COVERS_DIR / f"audio_{audio_id}_{uuid4().hex}{ext}"
+    with out.open("xb") as handle:
+        try:
+            handle.write(data)
+            handle.flush()
+        except OSError:
+            handle.close()
+            out.unlink(missing_ok=True)
+            raise
     return str(out)
 
 

@@ -87,14 +87,15 @@ function renderTranscript(
     ...overrides
   };
 
-  render(
+  const view = (value: Transcript | null) => (
     <LocaleProvider>
       <DialogProvider>
-        <TranscriptTab {...props} />
+        <TranscriptTab {...props} transcript={value} />
       </DialogProvider>
     </LocaleProvider>
   );
-  return props;
+  const { rerender } = render(view(props.transcript));
+  return { ...props, refresh: (value: Transcript) => rerender(view(value)) };
 }
 
 describe("TranscriptTab revision workspace", () => {
@@ -106,6 +107,22 @@ describe("TranscriptTab revision workspace", () => {
     vi.spyOn(api, "getTranscript").mockResolvedValue(transcript);
     vi.spyOn(api, "updateTranscriptIssue").mockResolvedValue(transcript.issues![0]);
     vi.spyOn(api, "createTranscriptChapter").mockResolvedValue(transcript.chapters![0]);
+  });
+
+  it("requires a fresh selection for a chapter edited before merging", () => {
+    const first = { ...transcript.chapters![0], end_seconds: 2 };
+    const second = { ...first, id: 32, chapter_index: 1, title: "Part 2", start_seconds: 2, end_seconds: 4 };
+    const { refresh } = renderTranscript({ transcript: { ...transcript, chapters: [first, second] } });
+    const [left, right] = screen.getAllByRole("checkbox");
+    fireEvent.click(left);
+    fireEvent.click(right);
+    const merge = screen.getByRole("button", { name: /合并|Merge/ });
+    expect(merge).toBeEnabled();
+
+    refresh({ ...transcript, chapters: [{ ...first, updated_at: "2026-08-19T12:00:00Z" }, second] });
+    expect(left).not.toBeChecked();
+    expect(right).toBeChecked();
+    expect(merge).toBeDisabled();
   });
 
   it("shows provenance and closes a structured quality issue", async () => {
@@ -120,6 +137,7 @@ describe("TranscriptTab revision workspace", () => {
       expect(api.updateTranscriptIssue).toHaveBeenCalledWith(
         7,
         41,
+        { expected_revision_id: 11, expected_updated_at: transcript.issues![0].updated_at },
         "resolved",
         "user_confirmed"
       );

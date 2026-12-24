@@ -64,7 +64,7 @@ describe("TaskPanel", () => {
     fireEvent.click(retry);
 
     fireEvent.click(await screen.findByRole("button", { name: /确认并开始|Confirm and start/ }));
-    await waitFor(() => expect(api.retryTask).toHaveBeenCalledWith(8));
+    await waitFor(() => expect(api.retryTask).toHaveBeenCalledWith(8, 1, "preview"));
     expect(onTaskChanged).toHaveBeenCalled();
     expect(notify).toHaveBeenCalledWith(expect.any(String), "success");
   });

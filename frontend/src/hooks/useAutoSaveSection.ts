@@ -79,13 +79,15 @@ export function useAutoSaveSection<T>({
   const flush = useCallback(async (): Promise<boolean> => {
     if (!enabled || savedSignatureRef.current === null) return true;
 
-    while (signatureRef.current !== savedSignatureRef.current) {
+    const generation = generationRef.current;
+    while (mountedRef.current && generation === generationRef.current) {
       const existing = inFlightRef.current;
       if (existing) {
         if (!(await existing)) return false;
         continue;
       }
 
+      if (signatureRef.current === savedSignatureRef.current) return true;
       const targetValue = valueRef.current;
       const targetSignature = signatureRef.current;
       const validationError = validateRef.current?.(targetValue) || null;
@@ -97,7 +99,6 @@ export function useAutoSaveSection<T>({
         return false;
       }
 
-      const generation = generationRef.current;
       const job = (async () => {
         if (mountedRef.current) {
           setStatus("saving");
@@ -130,7 +131,7 @@ export function useAutoSaveSection<T>({
       if (!succeeded) return false;
     }
 
-    return true;
+    return false;
   }, [enabled]);
 
   useEffect(() => {
@@ -153,7 +154,7 @@ export function useAutoSaveSection<T>({
   return {
     status,
     error,
-    isDirty: savedSignature !== null && signature !== savedSignature,
+    isDirty: savedSignature !== null && (signature !== savedSignature || status === "saving"),
     flush,
     retry: () => {
       void flush();

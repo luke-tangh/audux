@@ -36,7 +36,7 @@ class TestLocalApiSecurity(ApiIntegrationTest):
         assert query_token.status_code == 401
 
         download_query_token = self.client.get(
-            f"/audio-items/999/file?access_token={self.token}",
+            f"/audio-items/999/file?media_version=missing&access_token={self.token}",
         )
         assert download_query_token.status_code == 404
 
@@ -107,11 +107,11 @@ class TestLocalApiSecurity(ApiIntegrationTest):
         saved = self.client.put(
             "/settings/llm",
             headers=self.auth_headers(include_client=True),
-            json={"values": values},
+            json={"values": values, "expected_revision": self.client.get("/settings/llm", headers=self.auth_headers()).json()["revision"]},
         )
 
         assert saved.status_code == 200
-        assert len(saved.json()) == len(values)
+        assert len(saved.json()["items"]) == len(values)
         with Session(self.engine) as session:
             assert session.get(Setting, "llm.model_name").value == "local-model"
             assert session.get(Setting, "llm.temperature").value == "0.20"
@@ -120,7 +120,7 @@ class TestLocalApiSecurity(ApiIntegrationTest):
         rejected = self.client.put(
             "/settings/llm",
             headers=self.auth_headers(include_client=True),
-            json={"values": invalid_values},
+            json={"values": invalid_values, "expected_revision": saved.json()["revision"]},
         )
         assert rejected.status_code == 400
         assert rejected.json()["detail"]["code"] == "settings.invalid_value"
@@ -219,7 +219,7 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         outside_response = self.client.post(
             f"/audio-items/{audio.id}/relocate",
             headers=self.auth_headers(include_client=True),
-            json={"file_path": str(outside)},
+            json={**self.location_params(audio.id), "file_path": str(outside)},
         )
         assert outside_response.status_code == 400
         assert outside_response.json()['detail']['code'] == 'audio.outside_library'
@@ -229,7 +229,7 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         symlink_response = self.client.post(
             f"/audio-items/{audio.id}/relocate",
             headers=self.auth_headers(include_client=True),
-            json={"file_path": str(symlink)},
+            json={**self.location_params(audio.id), "file_path": str(symlink)},
         )
         assert symlink_response.status_code == 400
         assert symlink_response.json()['detail']['code'] == 'audio.outside_library'
@@ -239,7 +239,7 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         accepted = self.client.post(
             f"/audio-items/{audio.id}/relocate",
             headers=self.auth_headers(include_client=True),
-            json={"file_path": str(replacement)},
+            json={**self.location_params(audio.id), "file_path": str(replacement)},
         )
         assert accepted.status_code == 200
         assert accepted.json()['file_path'] == str(replacement.resolve())
@@ -271,6 +271,7 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{audio.id}?delete_file=true",
+            json=self.deletion_params(f"/audio-items/{audio.id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
@@ -290,6 +291,7 @@ class TestLibraryRootPathRestrictions(ApiIntegrationTest):
         active_task_rejection = self.client.request(
             "DELETE",
             f"/audio-items/{busy.id}",
+            json=self.deletion_params(f"/audio-items/{busy.id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert active_task_rejection.status_code == 409

@@ -17,7 +17,7 @@ def unsupported_answer_rate(session, cases, sample_ids) -> float:
     from app.models import Setting
     from app.providers import LLMCapabilities
     from app.schemas import AgentConversationCreate, AgentRunCreate, AgentScope
-    from app.services.agent_service import create_conversation, create_run, get_run
+    from app.services.agent_service import create_conversation, create_run, get_run, preview_scope
 
     session.add_all(
         [
@@ -45,10 +45,10 @@ def unsupported_answer_rate(session, cases, sample_ids) -> float:
                 kind="audio", audio_id=sample_ids[case["allowed_sample"]]
             )
             conversation = create_conversation(
-                session, AgentConversationCreate(scope=scope)
+                session, AgentConversationCreate(scope=scope, expected_scope_revision=preview_scope(session, scope)["scope_revision"])
             )
             run = create_run(
-                session, conversation["id"], AgentRunCreate(content=case["query"])
+                session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content=case["query"])
             )
             claimed = agent_tasks.claim_next_pending_agent_run(session)
             assert claimed.id == run["id"]
@@ -70,7 +70,7 @@ def displayed_evidence(session, cases, sample_ids, samples, runtime):
     from app.models import TranscriptSegment
     from app.providers import LLMCapabilities
     from app.schemas import AgentConversationCreate, AgentRunCreate, AgentScope
-    from app.services.agent_service import create_conversation, create_run, get_run
+    from app.services.agent_service import create_conversation, create_run, get_run, preview_scope
 
     valid = seeks = timed = 0
     with (
@@ -84,8 +84,8 @@ def displayed_evidence(session, cases, sample_ids, samples, runtime):
             index = case["segment_index"]
             timed += int(index is not None)
             scope = AgentScope(kind="audio", audio_id=sample_ids[key])
-            conversation = create_conversation(session, AgentConversationCreate(scope=scope))
-            run = create_run(session, conversation["id"], AgentRunCreate(content=case["query"]))
+            conversation = create_conversation(session, AgentConversationCreate(scope=scope, expected_scope_revision=preview_scope(session, scope)["scope_revision"]))
+            run = create_run(session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content=case["query"]))
             assert agent_tasks.claim_next_pending_agent_run(session).id == run["id"]
             asyncio.run(agent_tasks.execute_agent_run(run["id"]))
             session.expire_all()

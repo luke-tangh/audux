@@ -80,6 +80,21 @@ const summary: LibraryHealthSummary = {
 };
 
 describe("library health settings", () => {
+  it("directs changed media to a rescan and hides stale relink actions", () => {
+    render(
+      <LocaleProvider>
+        <HealthSettingsTab
+          summary={{ ...summary, missing_audio: [{ ...missing, needs_rescan: true }] }}
+          tasks={[]} candidates={{ 7: [candidate] }} action={null}
+          onRefresh={vi.fn()} onStartCheck={vi.fn()} onCancelTask={vi.fn()} onRetryTask={vi.fn()}
+          onConfirmDuplicates={vi.fn()} onFindCandidates={vi.fn()} onRelink={vi.fn()}
+        />
+      </LocaleProvider>
+    );
+    expect(screen.getByText(/重新扫描所在目录|Scan its folder again/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /预览并关联|Preview and relink/ })).not.toBeInTheDocument();
+  });
+
   it("shows health data and exposes explicit repair actions", () => {
     const callbacks = {
       onRefresh: vi.fn(),
@@ -99,7 +114,7 @@ describe("library health settings", () => {
             task_type: "duplicate_hash",
             status: "done",
             input: { audio_ids: [8, 9] },
-            result: { confirmed_groups: [{
+            result: { errors: [{ audio_id: 42, code: "audio.media_changed" }], confirmed_groups: [{
               hash_prefix: "abc123",
               audio_items: summary.duplicate_groups[0].audio_items
             }] },
@@ -119,6 +134,7 @@ describe("library health settings", () => {
     expect(screen.queryByText(/安全原则|Safety:/)).not.toBeInTheDocument();
     expect(screen.getByText("/library/old.mp3")).toBeInTheDocument();
     expect(screen.getByText("/library/new.mp3")).toBeInTheDocument();
+    expect(screen.getByText(/请重新扫描后再检查|Rescan and check again/)).toBeInTheDocument();
     expect(screen.getByText(/确认 1 组|Confirmed 1 group/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /立即检查|Check now/ }));

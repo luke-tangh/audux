@@ -7,7 +7,7 @@ from sqlmodel import Session, select
 
 from .db import id_values
 from .providers import LLMCapabilities
-from .models import AudioItem, AudioTag, Playlist, PlaylistItem, Tag, Transcript
+from .models import AudioItem, AudioTag, Playlist, PlaylistItem, Tag, Transcript, audio_title
 from .schemas import AgentScope, AudioUpdate, SavedViewQuery
 from .services.errors import ServiceError
 from .services.audio_query import has_current_transcript
@@ -271,7 +271,7 @@ def _get_audio_details(context: ToolContext, payload: BaseModel) -> dict[str, An
     ).first()
     return {
         "audio_id": args.audio_id,
-        "title": audio.title_user or audio.title_original or audio.file_name,
+        "title": audio_title(audio),
         "author": audio.author_user or audio.author_original or "",
         "description": (audio.description_user or audio.description_ai or audio.description_original or "")[:4000],
         "duration_seconds": audio.duration_seconds,
@@ -332,7 +332,7 @@ def _list_audio(context: ToolContext, payload: BaseModel) -> dict[str, Any]:
         "items": [
             {
                 "audio_id": row.id,
-                "title": (row.title_user or row.title_original or row.file_name)[:500],
+                "title": audio_title(row)[:500],
                 "author": (row.author_user or row.author_original or "")[:500],
                 "duration_seconds": row.duration_seconds,
                 "transcript_status": row.transcript_status,

@@ -102,8 +102,9 @@ export default function TaskPanel({ onTaskChanged, notify }: Props) {
 
   async function retry(task: AITask) {
     try {
-      if (task.task_type === "transcribe" && !await preview.upload(1, task.id)) return;
-      await api.retryTask(task.id);
+      const fingerprint = task.task_type === "transcribe" ? await preview.upload({ task_id: task.id }) : undefined;
+      if (task.task_type === "transcribe" && !fingerprint) return;
+      await api.retryTask(task.id, task.retry_count, fingerprint || undefined);
       notify?.(t("tasks.requeued", { id: task.id }), "success");
       await load();
       onTaskChanged?.();
@@ -127,7 +128,7 @@ export default function TaskPanel({ onTaskChanged, notify }: Props) {
     if (!ok) return;
 
     try {
-      await api.cancelTask(task.id);
+      await api.cancelTask(task.id, task.retry_count);
       notify?.(t("tasks.cancelRequested", { id: task.id }), "info");
       await load();
       onTaskChanged?.();

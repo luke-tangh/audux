@@ -11,7 +11,6 @@ export type AudioSortMode = NonNullable<AudioListQuery["sort"]>;
 export type SavedViewQuery = Wire.SavedViewQuery & Required<Omit<
   Wire.SavedViewQuery, "tag_ids" | "excluded_tag_ids" | "tag_mode"
 >>;
-export type SavedViewMode = SavedViewQuery["view"];
 export type SavedView = Omit<Wire.SavedViewResponse, "query"> & {
   query: SavedViewQuery | null;
 };
@@ -20,7 +19,6 @@ export type Tag = Wire.TagResponse;
 
 export type TagMergeResult = Wire.TagMergeResponse;
 
-export type SearchHit = Wire.SearchHitResponse;
 
 export type AgentScope =
   | { kind: "library" }
@@ -31,10 +29,8 @@ export type AgentScope =
   | { kind: "tag"; tag_id: number }
   | { kind: "library_root"; library_root_id: number };
 
-export type AgentCitation = Wire.AgentCitationResponse;
 
 export type AgentMessage = Wire.AgentMessageResponse & { role: "user" | "assistant" };
-export type AgentOperationItem = Wire.AgentOperationItemResponse;
 export type AgentOperationPlan = Wire.AgentOperationPlanResponse & { failure_policy: "atomic" };
 export type AgentRun = Omit<Wire.AgentRunResponse, "scope" | "message" | "operation_plan"> & {
   scope: AgentScope;
@@ -169,9 +165,7 @@ export type PlaylistDetail = Omit<Wire.PlaylistDetailResponse, "playlist"> & { p
 
 export type TranscriptSegment = Wire.TranscriptSegmentResponse;
 
-export type TranscriptChapter = Wire.TranscriptChapterResponse;
 
-export type TranscriptIssue = Wire.TranscriptIssueResponse;
 
 export type TranscriptRevisionSummary = Wire.TranscriptRevisionResponse;
 
@@ -185,11 +179,9 @@ export type ScanTask = Wire.ScanTaskResponse;
 
 export type LibraryHealthTask = Wire.LibraryHealthTaskResponse;
 
-export type LibraryDuplicateAudio = Wire.LibraryDuplicateAudioResponse;
 
 export type LibraryDuplicateGroup = Wire.LibraryDuplicateGroupResponse;
 
-export type LibraryHealthRoot = Wire.LibraryHealthRootResponse;
 
 export type MissingAudioHealthItem = Wire.MissingAudioHealthItemResponse;
 
@@ -208,13 +200,11 @@ export type DatabaseBackup = Wire.DatabaseBackupResponse;
 
 export type ApplicationUpdatePreparation = Wire.ApplicationUpdatePreparationResponse;
 
-export type DatabaseRestoreBlocker = Wire.DatabaseRestoreBlockerResponse;
 
 export type DatabaseRestorePreflight = Wire.DatabaseRestorePreflightResponse;
 
 export type PendingDatabaseRestore = Wire.PendingDatabaseRestoreResponse;
 
-export type DatabaseRestoreResult = Wire.DatabaseRestoreResultResponse;
 
 export type DatabaseRestoreStatus = Wire.DatabaseRestoreStatusResponse;
 
@@ -234,9 +224,7 @@ export type LLMModelDiscoveryResult = Wire.LLMModelsResponse;
 
 export type LLMTestResult = Wire.LLMTestResponse;
 
-export type BatchTaskResult = Wire.BatchTaskResponse;
 
-export type BatchOrganizationAction = Wire.BatchOrganizationRequest["action"];
 
 export type BatchOrganizationPayload = Wire.BatchOrganizationRequest;
 

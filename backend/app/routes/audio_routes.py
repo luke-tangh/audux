@@ -4,11 +4,16 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import Response
 from sqlmodel import Session
 
+from ..modules.jobs import batches
 from ..db import get_session
 from ..schemas import (
-    AudioUpdate,
+    AudioDeleteRequest,
+    AudioPatch,
+    SuggestionAcceptance,
+    MediaVersion,
     AudioSortMode,
     BatchAudioRequest,
+    BatchPreviewRequest,
     BatchOrganizationRequest,
     PlaybackEventCreate,
     PlaybackEventUpdate,
@@ -17,19 +22,23 @@ from ..schemas import (
     RelocateAudioRequest,
 )
 from ..response_schemas import (
+    AudioDeletionPreview,
     AISuggestionsResponse,
     AudioDetailResponse,
     AudioItemResponse,
     AudioTaskStatusResponse,
     BatchOrganizationResponse,
     BatchTaskResponse,
+    BatchPreviewResponse,
     OkResponse,
     PaginatedAudioItemsResponse,
     PlaybackEventResponse,
     PlaybackQueueResponse,
 )
 from ..services import (
+    deletion_preview,
     audio_media_service,
+    audio_deletion_service,
     audio_service,
     audio_task_service,
     organization_service,
@@ -81,26 +90,19 @@ def list_audio_items(
     )
 
 
+@router.post("/task-batches/preview", response_model=BatchPreviewResponse)
+def preview_batch(payload: BatchPreviewRequest, session: Session = Depends(get_session)):
+    return audio_task_service.preview_batch(session, payload)
+
+
+@router.post("/task-batches/{batch_id}/submit", response_model=BatchTaskResponse)
+def submit_batch(batch_id: str, session: Session = Depends(get_session)):
+    return batches.submit(session, batch_id)
+
+
 @router.post("/audio-items/batch/task-status", response_model=list[AudioTaskStatusResponse])
 def batch_task_status(payload: BatchAudioRequest, session: Session = Depends(get_session)):
     return audio_task_service.task_statuses(session, payload.audio_ids)
-
-
-@router.post("/audio-items/batch/transcribe", response_model=BatchTaskResponse)
-def batch_transcribe(
-    payload: BatchAudioRequest,
-    fingerprint: str | None = None,
-    session: Session = Depends(get_session),
-):
-    return audio_task_service.batch_transcribe(session, payload.audio_ids, fingerprint)
-
-
-@router.post("/audio-items/batch/analyze", response_model=BatchTaskResponse)
-def batch_analyze(
-    payload: BatchAudioRequest,
-    session: Session = Depends(get_session),
-):
-    return audio_task_service.batch_analyze(session, payload.audio_ids)
 
 
 @router.post("/audio-items/batch/organize", response_model=BatchOrganizationResponse)
@@ -133,22 +135,30 @@ def get_audio_item(audio_id: int, session: Session = Depends(get_session)):
 @router.patch("/audio-items/{audio_id}", response_model=AudioItemResponse)
 def update_audio_item(
     audio_id: int,
-    payload: AudioUpdate,
+    payload: AudioPatch,
     session: Session = Depends(get_session),
 ):
     return audio_service.update_audio_item(
         session,
         audio_id,
-        payload.model_dump(exclude_unset=True),
+        payload.changes.model_dump(exclude_unset=True),
+        media_version=payload.media_version,
+        expected=payload.expected.model_dump(exclude_unset=True),
     )
+
+
+@router.get("/audio-items/{audio_id}/deletion-preview", response_model=AudioDeletionPreview)
+def preview_audio_deletion(audio_id: int, session: Session = Depends(get_session)):
+    return deletion_preview.audio(session, audio_id)
 
 
 @router.delete("/audio-items/{audio_id}", response_model=OkResponse)
 def delete_audio_item(
     audio_id: int,
+    payload: AudioDeleteRequest,
     session: Session = Depends(get_session),
 ):
-    return audio_service.delete_audio_item(session, audio_id)
+    return audio_deletion_service.delete_audio_item(session, audio_id, payload.media_version, payload.expected_revision)
 
 
 @router.post("/audio-items/{audio_id}/relocate", response_model=AudioItemResponse)
@@ -157,7 +167,8 @@ def relocate_audio_item(
     payload: RelocateAudioRequest,
     session: Session = Depends(get_session),
 ):
-    return audio_service.relocate_audio_item(session, audio_id, payload.file_path)
+    return audio_service.relocate_audio_item(session, audio_id, payload.file_path,
+                                             media_version=payload.media_version, expected_file_path=payload.expected_file_path)
 
 
 @router.post("/audio-items/{audio_id}/playback-position", response_model=OkResponse)
@@ -170,12 +181,13 @@ def update_playback_position(
         session,
         audio_id,
         payload.last_position_seconds,
+        payload.media_version,
     )
 
 
 @router.post("/audio-items/{audio_id}/play-count", response_model=OkResponse)
-def increment_play_count(audio_id: int, session: Session = Depends(get_session)):
-    return playback_service.increment_play_count(session, audio_id)
+def increment_play_count(audio_id: int, payload: MediaVersion, session: Session = Depends(get_session)):
+    return playback_service.increment_play_count(session, audio_id, payload.media_version)
 
 
 @router.post("/audio-items/{audio_id}/playback-events", response_model=PlaybackEventResponse)
@@ -188,6 +200,7 @@ def start_playback_event(
         session,
         audio_id,
         payload.start_position_seconds,
+        payload.media_version,
     )
 
 
@@ -204,9 +217,10 @@ def update_playback_event(
     )
 
 
+@router.head("/audio-items/{audio_id}/file", response_class=Response)
 @router.get("/audio-items/{audio_id}/file", response_class=Response)
-def get_audio_file(audio_id: int, session: Session = Depends(get_session)):
-    return audio_media_service.get_audio_file_response(session, audio_id)
+def get_audio_file(audio_id: int, media_version: str, session: Session = Depends(get_session)):
+    return audio_media_service.get_audio_file_response(session, audio_id, media_version)
 
 
 @router.get("/audio-items/{audio_id}/cover", response_class=Response)
@@ -217,6 +231,8 @@ def get_audio_cover(audio_id: int, session: Session = Depends(get_session)):
 @router.post("/audio-items/{audio_id}/cover", response_model=AudioItemResponse)
 async def upload_audio_cover(
     audio_id: int,
+    media_version: str,
+    expected_cover_revision: str,
     file: UploadFile = File(...),
     session: Session = Depends(get_session),
 ):
@@ -224,6 +240,8 @@ async def upload_audio_cover(
     return audio_media_service.upload_audio_cover_data(
         session=session,
         audio_id=audio_id,
+        media_version=media_version,
+        expected_cover_revision=expected_cover_revision,
         original_name=file.filename or "",
         content_type=file.content_type or "",
         data=data,
@@ -231,8 +249,17 @@ async def upload_audio_cover(
 
 
 @router.delete("/audio-items/{audio_id}/cover", response_model=AudioItemResponse)
-def delete_audio_cover(audio_id: int, session: Session = Depends(get_session)):
-    return audio_media_service.delete_audio_cover(session, audio_id)
+def delete_audio_cover(
+    audio_id: int, media_version: str, expected_cover_revision: str, session: Session = Depends(get_session)
+):
+    return audio_media_service.delete_audio_cover(
+        session, audio_id, media_version=media_version, expected_cover_revision=expected_cover_revision
+    )
+
+
+@router.post("/audio-items/{audio_id}/ai-suggestions/accept", response_model=AudioItemResponse)
+def accept_suggestion(audio_id: int, payload: SuggestionAcceptance, session: Session = Depends(get_session)):
+    return audio_service.accept_suggestion(session, audio_id, payload)
 
 
 @router.get("/audio-items/{audio_id}/ai-suggestions", response_model=AISuggestionsResponse)

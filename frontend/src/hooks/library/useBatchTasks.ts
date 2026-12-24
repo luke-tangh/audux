@@ -1,18 +1,19 @@
-import { useSubmissionPreview } from "../useSubmissionPreview";
+import { useRef } from "react";
 import { api } from "../../api";
-import type { AudioItem } from "../../types";
 import { useDialog } from "../../components/dialog/UnifiedDialog";
+import type { BatchPreviewRequest } from "../../api/generated";
 import type { ToastType } from "../useToast";
 import type { AudioListParams, PlaylistListParams, ViewMode } from "./types";
-import { isBusyStatus, uniqueAudioItems } from "./filters";
 import { useTranslation } from "react-i18next";
-import { localizedPrivacyWarning } from "../../i18n/errors";
 
 type Notify = (message: string, type?: ToastType) => void;
 
 type UseBatchTasksParams = {
+  batchRevision: string | null;
+  queryKey: string;
   view: ViewMode;
   selectedPlaylistId: number | null;
+  activeSavedViewId: number | null;
   searchLimited: boolean;
   searchLimit: number | null;
   debouncedQ: string;
@@ -20,14 +21,14 @@ type UseBatchTasksParams = {
   buildAudioListParams: () => AudioListParams;
   buildPlaylistListParams: () => PlaylistListParams;
   notify: Notify;
-  refresh: () => void;
+  refresh: (reportChanges?: boolean) => void;
 };
 
-const AUDIO_BATCH_FETCH_LIMIT = 500;
-
 export function useBatchTasks({
+  batchRevision, queryKey,
   view,
   selectedPlaylistId,
+  activeSavedViewId,
   searchLimited,
   searchLimit,
   debouncedQ,
@@ -38,137 +39,90 @@ export function useBatchTasks({
   refresh
 }: UseBatchTasksParams) {
   const dialog = useDialog();
-  const preview = useSubmissionPreview();
   const { t } = useTranslation();
 
-  async function fetchAllCurrentAudioItemsForBatch(): Promise<AudioItem[]> {
-    await ensureBackendReady();
+  const running = useRef(false);
+  const current = useRef({ queryKey, batchRevision });
+  current.current = { queryKey, batchRevision };
 
-    const rows: AudioItem[] = [];
-    let offset = 0;
-
-    while (true) {
-      const page =
-        view === "playlist" && selectedPlaylistId
-          ? await api.listPlaylistItems(selectedPlaylistId, {
-              ...buildPlaylistListParams(),
-              limit: AUDIO_BATCH_FETCH_LIMIT,
-              offset
-            })
-          : await api.listAudioItems({
-              ...buildAudioListParams(),
-              limit: AUDIO_BATCH_FETCH_LIMIT,
-              offset
-            });
-
-      rows.push(...page.items);
-
-      if (!page.has_more || page.items.length === 0) {
-        break;
-      }
-
-      offset += page.items.length;
-    }
-
-    return uniqueAudioItems(rows);
+  function selectionChanged() {
+    // A refresh temporarily clears the revision, including after partial submission.
+    const latest = current.current;
+    return latest.queryKey !== queryKey ||
+      (latest.batchRevision !== null && latest.batchRevision !== batchRevision);
   }
 
-  async function batchTranscribeCurrentList() {
+  async function run(kind: "transcribe" | "analyze") {
+    if (running.current || !batchRevision) return;
+    running.current = true;
     try {
-      const allItems = await fetchAllCurrentAudioItemsForBatch();
-
-      if (allItems.length === 0) return;
-
-      const eligible = allItems.filter(
-        (item) => !item.is_missing && !isBusyStatus(item.transcript_status)
-      );
-
-      if (eligible.length === 0) {
-        notify(t("batch.transcribe.none"), "info");
-        return;
-      }
-
-      const skippedByClient = allItems.length - eligible.length;
-      const limitedNote =
-        searchLimited && debouncedQ.trim()
-          ? t("batch.limitNote", { count: searchLimit || 200 })
-          : "";
-
-      const fingerprint = await preview.upload(eligible.length, undefined, t("batch.transcribe.message", {
-        count: eligible.length,
-        skipped: skippedByClient ? t("batch.transcribe.skipped", { count: skippedByClient }) : "",
-        note: limitedNote
-      }));
-      if (!fingerprint) return;
-
-      const result = await api.batchTranscribe(eligible.map((item) => item.id), fingerprint);
-      const skippedTotal = skippedByClient + result.skipped;
-      notify(t("batch.result", {
-        created: result.created,
-        skipped: skippedTotal,
-        errors: result.errors.length,
-        type: t("batch.result.transcribeType")
-      }), "success");
-      refresh();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), "error");
-    }
-  }
-
-  async function batchAnalyzeCurrentList() {
-    try {
-      const allItems = await fetchAllCurrentAudioItemsForBatch();
-
-      if (allItems.length === 0) return;
-
-      const eligible = allItems.filter((item) => !isBusyStatus(item.ai_status));
-
-      if (eligible.length === 0) {
-        notify(t("batch.analyze.none"), "info");
-        return;
-      }
-
-      const skippedByClient = allItems.length - eligible.length;
-      const limitedNote =
-        searchLimited && debouncedQ.trim()
-          ? t("batch.limitNote", { count: searchLimit || 200 })
-          : "";
-
-      const ok = await dialog.confirm({
-        title: t("batch.analyze.title"),
-        message: t("batch.analyze.message", {
-          count: eligible.length,
-          skipped: skippedByClient ? t("batch.analyze.skipped", { count: skippedByClient }) : "",
-          note: limitedNote
-        }),
-        confirmLabel: t("batch.analyze.confirm"),
-        cancelLabel: t("common.actions.cancel"),
-        tone: "warning"
-      });
-
-      if (!ok) return;
-
-      const result = await api.batchAnalyze(eligible.map((item) => item.id));
-
-      if (result.privacy_warning) {
-        notify(
-          localizedPrivacyWarning(t, result.privacy_warning_code, result.privacy_warning),
-          "error"
+      await ensureBackendReady();
+      const playlist = view === "playlist" && selectedPlaylistId;
+      const { limit: _limit, offset: _offset, ...filters } =
+        playlist ? buildPlaylistListParams() : buildAudioListParams();
+      const saved_view_id = playlist ? undefined : activeSavedViewId ?? undefined;
+      let request: BatchPreviewRequest = { kind, result_revision: batchRevision, filters, saved_view_id, playlist_id: playlist || undefined };
+      for (;;) {
+        const plan = await api.previewBatch(request);
+        if (selectionChanged()) return;
+        const count = plan.count;
+        const skipped = Object.values(plan.skipped).reduce((sum, n) => sum + n, 0);
+        if (!count) {
+          notify(t(`batch.${kind}.none`), "info");
+          return;
+        }
+        const destination = { count, endpoint: plan.endpoint, model: plan.model_name };
+        const samples = plan.sample.map(member => `#${member.audio_id} · ${member.title.replace(/\s+/g, " ")}`);
+        if (count > samples.length) samples.push(t("batch.remaining", { count: count - samples.length }));
+        const confirmed = await dialog.confirm({
+          title: t(`batch.${kind}.title`),
+          message: kind === "transcribe"
+            ? t("submission.upload", { ...destination, mode: t(plan.chunking_enabled ? "submission.chunks" : "submission.original") })
+            : t("submission.analysis", { ...plan.limits, ...destination }),
+          details: [...samples, request.retry_batch_id ? t("batch.retryOnly", { count }) : t(`batch.${kind}.message`, {
+            count,
+            skipped: skipped ? t(`batch.${kind}.skipped`, { count: skipped }) : "",
+            note: searchLimited && debouncedQ.trim() ? t("batch.limitNote", { count: searchLimit || 200 }) : ""
+          })].join("\n"),
+          confirmLabel: t("submission.confirm"),
+          cancelLabel: t("common.actions.cancel"),
+          tone: "privacy"
+        });
+        if (!confirmed || selectionChanged()) return;
+        const result = await api.submitBatch(plan.batch_id).catch(async (error) => {
+          refresh();
+          const retry = await dialog.confirm({
+            title: t("batch.resume"),
+            message: error instanceof Error ? error.message : String(error),
+            confirmLabel: t("common.actions.retry"),
+            cancelLabel: t("common.actions.cancel"),
+            tone: "warning"
+          });
+          return retry ? api.submitBatch(plan.batch_id) : null;
+        });
+        if (!result) return;
+        notify(t("batch.result", {
+          created: result.created, skipped: result.skipped, errors: result.errors.length,
+          type: t(`batch.result.${kind}Type`)
+        }), result.errors.length ? "error" : "success");
+        const changed = result.errors.some(({ error }) =>
+          !["audio.unavailable", "audio.file_missing"].includes(error)
         );
+        refresh(changed);
+        if (changed) notify(t("errors.batch.results_changed"), "error");
+        if (changed || !result.errors.length || request.retry_batch_id || selectionChanged()) return;
+        request = { ...request, retry_batch_id: plan.batch_id };
       }
-
-      const skippedTotal = skippedByClient + result.skipped;
-      notify(t("batch.result", {
-        created: result.created,
-        skipped: skippedTotal,
-        errors: result.errors.length,
-        type: t("batch.result.analyzeType")
-      }), "success");
-      refresh();
     } catch (err) {
+      refresh(err instanceof Error && "code" in err && err.code === "batch.results_changed");
       notify(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      running.current = false;
     }
   }
+
+  const batchTranscribeCurrentList = () => run("transcribe");
+  const batchAnalyzeCurrentList = () => run("analyze");
 
   return {
     batchTranscribeCurrentList,

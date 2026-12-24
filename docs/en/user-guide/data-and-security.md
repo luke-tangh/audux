@@ -30,8 +30,9 @@ access to its data directory.
 - `database.sqlite` stores library records, settings, transcripts, tasks, and audit state.
 - Lite stores theme, language, sidebar state, list density, activity button position, volume,
   playback speed, and the queue in the SQLite `settings` table. These follow your library across
-  ports and browsers. The queue holds up to 500 audio IDs and resumes paused. Preferences saved
-  in older versions' browser storage do not migrate automatically.
+  ports and browsers. The queue stores up to 500 entries with the recording ID and media version for
+  each occurrence. Restore skips replacements and resumes paused. Older queues without versions
+  and preferences saved in older versions’ browser storage do not migrate automatically.
 - `browser-lite.lock` identifies the running Lite server. The OS releases the lock when the
   process exits. Leave the file in place, especially while the server is running.
 - `covers/`, `logs/`, `exports/`, and `backups/` contain generated covers, logs, exports, and
@@ -40,8 +41,9 @@ access to its data directory.
 - `local_api_token` is a backend-generated random secret. Never log, commit, or copy it into a
   fixture.
 
-Original audio remains in the selected media roots. Audux neither copies it into `~/.audux/` nor
-modifies it.
+Audux leaves original audio in the selected folders unchanged. During transcription it creates
+a private, read-only copy in the system temporary directory, then removes the copy after success,
+failure or cancellation. A forced process exit can leave temporary files behind.
 
 Lite opens file dialogs on the computer running Audux. Only the selected path is returned to
 the local page. Choosing a file does not upload it. Selecting **Check for updates** requests
@@ -50,9 +52,9 @@ paths and API tokens. Lite compares versions and matches platform archives local
 
 ## Stable schema policy
 
-Lite 2.0 shares schema v6 with `0.9.0-beta.1` and `1.0.0`, so no conversion is
-needed. Startup can initialize an empty database. If user tables exist, Audux checks for a single valid
-`app_schema` marker at v6 before creating tables or writing. A missing, invalid or incompatible
+Use a separate `AUDUX_DATA_DIR` for this development build. Keep older data with its original application.
+Startup can initialize an empty database. If user tables exist, Audux checks for a single valid
+`app_schema` marker at v11 before creating tables or writing. A missing, invalid or incompatible
 marker blocks startup. This version check cannot rule out other corruption. Snapshot validation
 also runs SQLite `PRAGMA quick_check`.
 
@@ -70,14 +72,36 @@ snapshots. Restore preflight checks:
 - available disk space;
 - active tasks or pending-approval organization runs that would be interrupted.
 
+Preflight also shows how many unfinished AI, Agent and organization jobs are in the selected
+snapshot. Before switching databases, Lite prepares a private copy, cancels queued, running
+or canceling jobs in it, discards unsubmitted batches and unused transcription, analysis and organization confirmations,
+and clears remote ASR and LLM consent. Lite verifies the copy before making it active. Review the provider settings and grant permission again
+before starting new remote work. Completed history and proposals awaiting review remain.
+A canceled job for a superseded recording does not mark the replacement as canceled.
+An ordinary restart or rollback to the safety copy does not perform this cancellation.
+
+Database snapshots exclude cover images. If a managed custom cover has been removed since the
+snapshot, Lite clears its missing reference at startup. Scan again to extract an embedded cover
+or upload the custom image again.
+
 **Keep snapshots private.** Each is a full SQLite copy, including provider settings that may
 contain API keys, local paths, transcripts and conversation history. Do not attach one to a
 support request. For disaster recovery, stop Lite and MCP and separately protect the entire
 configured data directory and original media roots. Audio, caches and exports are outside SQLite.
 
-Select **Validate**, then **Restore**. Audux creates a safety snapshot and saves the request.
+Select **Validate**, then **Restore**. The snapshot must match its recorded digest and the
+copy checked during preflight. New snapshots store all committed changes in one SQLite file.
+Restore and rollback verify the temporary copy used for the switch. If the digest differs
+or the snapshot has an outstanding WAL or rollback journal, keep the original and its
+companion files together and verify the backup before trying again.
+
+Audux creates a safety snapshot and saves the request.
 You can cancel before restart. Choose **Quit Audux**, wait for shutdown and restart with the
 same data directory. Check the result under **Maintenance**. Closing a tab cannot apply a restore.
+
+Space checks for restores and updates include committed WAL pages. At restart, Lite checks
+space for the safety copy and temporary database again. If space is insufficient, Lite keeps
+the current database and existing safety copy.
 
 At restart an incompatible live schema preserves the library and pending request. Audux refreshes
 the safety copy before switching so it includes changes since scheduling. If the target fails
@@ -90,7 +114,11 @@ disk space before creating and verifying a database snapshot in `backups/`. You 
 
 ## Portable archives and diagnostics
 
-Archive format `audux-archive` v1 has a versioned manifest and SHA-256 checks. It includes metadata,
+Relative locators in v5 encode percent signs, colons and backslashes within names as
+`%25`, `%3A` and `%5C`. The original filename is stored separately. Locators distinguish
+sources before relinking and cannot be used to open files.
+
+Archive format `audux-archive` v5 has a versioned manifest and SHA-256 checks. It includes metadata,
 tags, playlists, saved views, transcript revisions, chapters, quality issues, and required agent
 audit records. Import always starts with dry-run, accepts only the current schema, and writes
 transactionally only into an empty library. Imported audio is marked missing until safely relinked.
@@ -99,10 +127,17 @@ Export and import both limit the ZIP to **64 MiB** and the combined expanded siz
 `manifest.json` and `data.json` to **64 MiB**. A small compressed file can exceed the second
 limit. On HTTP 413 (`archive.too_large`), use a private database snapshot for backup.
 
-The archive omits original audio, provider settings, the local token file and absolute media
+Export reads all tables from one database snapshot. Preflight rejects a current transcript
+whose media version differs from the recording. Historical revisions may refer to older versions.
+The archive excludes dispatch settings from organization options, transcription plans and
+transcript configuration. It omits original audio, provider settings, the local token file and absolute media
 location fields. It retains filenames, relative paths, metadata, transcripts, Agent prompts,
 responses and audit data. Free text can contain paths or secrets. **An archive is private data.**
 Protect downloaded copies, `exports/archives/` and dry-run files under `archive-imports/`.
+A blocked dry run leaves no new archive copy. An eligible preview expires after 24 hours.
+Later dry runs attempt to clear expired copies. If cleanup fails after import, the data has
+already been committed. No second import is needed. Repeating the same confirmation returns
+the last committed result and retries cleanup.
 
 On import, in-progress transcription and analysis flags reflect available results. Interrupted
 Agent and organization runs become failed and pending operation approvals are canceled.

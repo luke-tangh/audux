@@ -1,5 +1,8 @@
 """Safe missing-audio candidate discovery, preview, and relinking."""
 
+import hashlib
+import json
+import os
 from pathlib import Path
 
 from sqlalchemy import func
@@ -12,6 +15,7 @@ from ..media_probe import (
     read_audio_metadata,
 )
 from ..models import (
+    audio_title,
     AudioItem,
     AudioTag,
     LibraryRoot,
@@ -19,31 +23,55 @@ from ..models import (
     PlaylistItem,
     Transcript,
     TranscriptSegment,
-    now_iso,
 )
+from ..modules.library.media import bind_location, lock_media, scan_stamp, verified_digest
 from ..modules.retrieval.indexes import stage_index_refresh
-from ..time_utils import utc_timestamp_iso
 from .errors import ServiceError
-from .media_paths import path_within_configured_root
+from .media_paths import configured_media_roots, path_within_configured_root
 
 
-def _display_title(item: AudioItem) -> str:
-    return item.title_user or item.title_original or item.file_name
+def _path_key(path: str) -> Path:
+    try:
+        return Path(path).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(path)
 
 
 def same_path(left: str, right: Path) -> bool:
+    return _path_key(left) == right
+
+
+def _occupied_paths(session: Session, item: AudioItem) -> dict[Path, int]:
+    rows = session.exec(select(AudioItem.id, AudioItem.file_path).where(AudioItem.id != item.id))
+    return {_path_key(path): audio_id for audio_id, path in rows}
+
+
+def _absent(location: str) -> bool:
+    path = Path(location)
+    if not path.is_absolute():
+        return True  # Displaced records and archive locators.
     try:
-        return Path(left).expanduser().resolve() == right
-    except (OSError, RuntimeError):
-        return str(left) == str(right)
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _normalized(value: str | None) -> str:
     return " ".join((value or "").casefold().split())
 
 
+def _candidate_revision(path: Path, root: LibraryRoot, info: os.stat_result) -> str:
+    # The preview already binds size and mtime. Include the file and folder
+    # identity, then use the complete scan stamp to guard the actual read.
+    observed = [str(path), root.id, root.path, root.is_enabled, info.st_dev, info.st_ino]
+    return hashlib.sha256(json.dumps(observed).encode()).hexdigest()
+
+
 def _candidate_analysis(
-    session: Session,
+    occupied: dict[Path, int],
     item: AudioItem,
     candidate: Path,
     root: LibraryRoot,
@@ -77,14 +105,7 @@ def _candidate_analysis(
             hash_match = fingerprint == item.file_hash
         except OSError:
             hash_match = False
-    conflict_audio = next(
-        (
-            row
-            for row in session.exec(select(AudioItem).where(AudioItem.id != item.id)).all()
-            if same_path(row.file_path, candidate)
-        ),
-        None,
-    )
+    conflict_id = occupied.get(candidate)
     checks = {
         "size": size_match,
         "duration": duration_match,
@@ -96,7 +117,7 @@ def _candidate_analysis(
         size_match is True
         and (hash_match is True or (duration_match is True and metadata_match is True))
         and not mismatch
-        and conflict_audio is None
+        and conflict_id is None
     )
     return {
         "path": str(candidate),
@@ -111,7 +132,8 @@ def _candidate_analysis(
         "checks": checks,
         "eligible": eligible,
         "confidence": "high" if hash_match is True else "medium" if eligible else "rejected",
-        "conflict_audio_id": conflict_audio.id if conflict_audio else None,
+        "conflict_audio_id": conflict_id,
+        "_stat": stat,
         "_metadata": metadata,
         "_fingerprint": fingerprint,
     }
@@ -121,39 +143,65 @@ def _public_candidate(candidate: dict) -> dict:
     return {key: value for key, value in candidate.items() if not key.startswith("_")}
 
 
-def find_relink_candidates(session: Session, audio_id: int, limit: int = 20) -> dict:
+# Bound expensive metadata and fingerprint checks independently of the UI page.
+RELINK_CHECK_BUDGET = 100
+
+
+def _candidate_files(session: Session, item: AudioItem):
+    roots = configured_media_roots(session)
+    seen = set()
+    for root in roots:
+        try:
+            base = Path(root.path).expanduser().resolve(strict=True)
+            if base != Path(root.path):
+                continue
+            for directory, subdirs, files in base.walk():
+                subdirs.sort()
+                for name in sorted(files):
+                    try:
+                        path = (directory / name).resolve(strict=True)
+                        path.relative_to(base)
+                        if not path.is_file() or path.suffix.lower() not in SUPPORTED_EXTS:
+                            continue
+                        if same_path(item.file_path, path):
+                            continue
+                        if item.file_size is not None and path.stat().st_size != item.file_size:
+                            continue
+                        if path in seen:
+                            continue
+                        owner = next(r for r in roots if path.is_relative_to(r.path))
+                        seen.add(path)
+                        yield owner, path
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+        except (OSError, RuntimeError):
+            continue
+
+
+def find_relink_candidates(session: Session, audio_id: int, limit: int = 20, offset: int = 0) -> dict:
     item = session.get(AudioItem, audio_id)
     if not item:
         raise ServiceError(404, "Audio item not found")
-    if Path(item.file_path).exists():
+    if not _absent(item.file_path):
         raise ServiceError(409, "Audio file is not missing", "health.audio_not_missing")
     candidates = []
-    for root in session.exec(select(LibraryRoot).order_by(LibraryRoot.created_at)).all():
-        try:
-            root_path = Path(root.path).expanduser().resolve(strict=True)
-            paths = root_path.rglob("*")
-            for path in paths:
-                if len(candidates) >= limit:
-                    break
-                try:
-                    resolved = path.resolve(strict=True)
-                    if not resolved.is_file() or resolved.suffix.lower() not in SUPPORTED_EXTS:
-                        continue
-                    resolved.relative_to(root_path)
-                    if same_path(item.file_path, resolved):
-                        continue
-                    stat = resolved.stat()
-                    if item.file_size is not None and stat.st_size != item.file_size:
-                        continue
-                    candidates.append(
-                        _public_candidate(_candidate_analysis(session, item, resolved, root))
-                    )
-                except (OSError, RuntimeError, ValueError):
-                    continue
-        except (OSError, RuntimeError):
+    occupied = None
+    eligible = 0
+    next_offset = None
+    for index, (root, path) in enumerate(_candidate_files(session, item)):
+        if index < offset:
             continue
-        if len(candidates) >= limit:
+        if eligible >= limit or index - offset >= RELINK_CHECK_BUDGET:
+            next_offset = index
             break
+        if occupied is None:
+            occupied = _occupied_paths(session, item)
+        try:
+            row = _public_candidate(_candidate_analysis(occupied, item, path, root))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        candidates.append(row)
+        eligible += int(row["eligible"])
     candidates.sort(
         key=lambda row: (
             0 if row["eligible"] else 1,
@@ -164,13 +212,14 @@ def find_relink_candidates(session: Session, audio_id: int, limit: int = 20) -> 
     return {
         "audio": {
             "id": item.id,
-            "title": _display_title(item),
+            "title": audio_title(item),
             "file_path": item.file_path,
             "file_size": item.file_size,
             "duration_seconds": item.duration_seconds,
             "updated_at": item.updated_at,
         },
-        "candidates": candidates,
+        "candidates": candidates[:limit],
+        "next_offset": next_offset,
     }
 
 
@@ -223,12 +272,12 @@ def _relink_impacts(session: Session, item: AudioItem) -> dict:
 def _validated_candidate(
     session: Session, item: AudioItem, candidate_path: str
 ) -> tuple[Path, LibraryRoot, dict]:
-    if Path(item.file_path).exists():
+    if not _absent(item.file_path):
         raise ServiceError(409, "Audio file is not missing", "health.audio_not_missing")
     candidate, root = path_within_configured_root(session, candidate_path)
     if candidate.suffix.lower() not in SUPPORTED_EXTS:
         raise ServiceError(400, "Unsupported audio format")
-    analysis = _candidate_analysis(session, item, candidate, root)
+    analysis = _candidate_analysis(_occupied_paths(session, item), item, candidate, root)
     if not analysis["eligible"]:
         raise ServiceError(
             409,
@@ -243,11 +292,11 @@ def preview_safe_relink(session: Session, audio_id: int, candidate_path: str) ->
     item = session.get(AudioItem, audio_id)
     if not item:
         raise ServiceError(404, "Audio item not found")
-    _, _, analysis = _validated_candidate(session, item, candidate_path)
+    candidate, root, analysis = _validated_candidate(session, item, candidate_path)
     return {
         "audio": {
             "id": item.id,
-            "title": _display_title(item),
+            "title": audio_title(item),
             "old_path": item.file_path,
             "updated_at": item.updated_at,
         },
@@ -255,8 +304,9 @@ def preview_safe_relink(session: Session, audio_id: int, candidate_path: str) ->
         "impacts": _relink_impacts(session, item),
         "confirmation": {
             "expected_audio_updated_at": item.updated_at,
+            "expected_candidate_revision": _candidate_revision(candidate, root, analysis["_stat"]),
             "expected_file_size": analysis["file_size"],
-            "expected_mtime_ns": analysis["mtime_ns"],
+            "expected_mtime_ns": str(analysis["mtime_ns"]),
         },
     }
 
@@ -267,36 +317,60 @@ def commit_safe_relink(
     candidate_path: str,
     *,
     expected_audio_updated_at: str,
+    expected_candidate_revision: str,
     expected_file_size: int,
-    expected_mtime_ns: int,
+    expected_mtime_ns: str,
 ) -> dict:
     item = session.get(AudioItem, audio_id)
     if not item:
         raise ServiceError(404, "Audio item not found")
+    connection = session.connection()
+    version = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
     candidate, root, analysis = _validated_candidate(session, item, candidate_path)
-    if item.updated_at != expected_audio_updated_at:
-        raise ServiceError(409, "Audio item changed after relink preview", "health.preview_stale")
-    stat = candidate.stat()
-    if stat.st_size != expected_file_size or stat.st_mtime_ns != expected_mtime_ns:
+    if (item.updated_at != expected_audio_updated_at
+            or _candidate_revision(candidate, root, analysis["_stat"]) != expected_candidate_revision
+            or analysis["file_size"] != expected_file_size or str(analysis["mtime_ns"]) != expected_mtime_ns):
         raise ServiceError(409, "Relink candidate changed after preview", "health.preview_stale")
     impacts = _relink_impacts(session, item)
     metadata = analysis["_metadata"]
     fingerprint = analysis["_fingerprint"] or calculate_file_fingerprint(
-        candidate, strategy="sampled", file_size=stat.st_size
+        candidate, strategy="sampled", file_size=expected_file_size
     )
     try:
-        item.file_path = str(candidate)
-        item.file_name = candidate.name
-        item.file_ext = candidate.suffix.lower()
-        item.file_size = stat.st_size
-        item.file_mtime = utc_timestamp_iso(stat.st_mtime)
+        digest = verified_digest(candidate)
+        # An unrelated writer (e.g. canceling a scan) need not invalidate this
+        # operation. Repeat the alias check outside the writer on a newer snapshot.
+        latest = connection.exec_driver_sql("PRAGMA data_version").scalar_one()
+        if latest != version:
+            version = latest
+            session.expire(root)
+            if candidate in _occupied_paths(session, item):
+                raise ServiceError(409, "Candidate already in library", "health.preview_stale")
+        current, owner = path_within_configured_root(session, candidate_path)
+        stat = current.stat()
+    except (OSError, RuntimeError, ServiceError) as error:
+        raise ServiceError(409, "Relink paths changed", "health.preview_stale") from error
+    if (not _absent(item.file_path)
+            or scan_stamp(stat) != scan_stamp(analysis["_stat"])
+            or _candidate_revision(current, owner, stat) != expected_candidate_revision):
+        raise ServiceError(409, "Relink paths changed", "health.preview_stale")
+
+    try:
+        lock_media(session, item)
+        # SQLite's data_version is comparable only on this same connection.
+        # The preflight already checked canonical aliases and folder ownership.
+        if connection.exec_driver_sql("PRAGMA data_version").scalar_one() != version:
+            raise ServiceError(409, "Library changed during relink", "health.preview_stale")
+        if session.exec(select(AudioItem.id).where(AudioItem.file_path == str(candidate))).first() is not None:
+            raise ServiceError(409, "Candidate already in library", "health.preview_stale")
+        if item.updated_at != expected_audio_updated_at or (item.content_sha256 and item.content_sha256 != digest):
+            raise ServiceError(409, "File content differs from verified media", "health.preview_stale")
+        item.content_sha256 = digest
+        bind_location(item, candidate, root.id, stat)
         item.file_hash = fingerprint
-        item.library_root_id = root.id
-        item.is_missing = False
         for key, value in metadata.items():
             if value is not None:
                 setattr(item, key, value)
-        item.updated_at = now_iso()
         session.add(item)
         session.flush()
         stage_index_refresh(session, int(item.id))

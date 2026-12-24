@@ -1,10 +1,15 @@
+from sqlalchemy import update
 from sqlmodel import Session, select
 
+from ..db import reserve_writer
 from ..logger import get_logger
-from ..modules.retrieval.indexes import stage_index_refresh
 from ..models import (
-    AITask,
     AgentCitation,
+    AgentOperationAuditEvent,
+    AgentOperationItem,
+    AgentOperationPlan,
+    AgentPlanSource,
+    AITask,
     AudioItem,
     AudioTag,
     OrganizationAuditEvent,
@@ -16,11 +21,13 @@ from ..models import (
     TranscriptChapter,
     TranscriptIssue,
     TranscriptSegment,
+    now_iso,
 )
+from ..modules.retrieval.indexes import stage_index_refresh
+from . import deletion_preview
 from .errors import ServiceError
 from .media_paths import delete_managed_cover_file
 from .task_state import BUSY_AUDIO_TASK_STATUSES
-
 
 logger = get_logger(__name__)
 
@@ -110,8 +117,34 @@ def _commit_database_deletion(
     session: Session,
     item: AudioItem,
 ) -> None:
-    _delete_audio_relations(session, int(item.id))
     try:
+        affected = (
+            select(AgentOperationItem.plan_id)
+            .where(AgentOperationItem.audio_id == item.id)
+            .union(select(AgentPlanSource.plan_id).where(AgentPlanSource.audio_id == item.id))
+        )
+        invalidated = (
+            session.execute(
+                update(AgentOperationPlan)
+                .where(
+                    AgentOperationPlan.status == "awaiting_approval",
+                    AgentOperationPlan.id.in_(affected),
+                )
+                .values(status="failed", error_message="Audio removed", updated_at=now_iso())
+                .returning(AgentOperationPlan.id)
+                .execution_options(synchronize_session=False)
+            )
+            .scalars()
+            .all()
+        )
+        for plan_id in invalidated:
+            session.add(
+                AgentOperationAuditEvent(
+                    plan_id=plan_id, event_type="stale", detail_json='{"reason":"audio_removed"}'
+                )
+            )
+        _ensure_audio_deletable(session, item)
+        _delete_audio_relations(session, int(item.id))
         session.flush()
         session.delete(item)
         session.commit()
@@ -123,12 +156,17 @@ def _commit_database_deletion(
 def delete_audio_item(
     session: Session,
     audio_id: int,
+    media_version: str,
+    expected_revision: str,
 ) -> dict:
+    reserve_writer(session)
     item = session.get(AudioItem, audio_id)
     if not item:
         raise ServiceError(404, "Audio item not found")
 
-    _ensure_audio_deletable(session, item)
+    if item.media_version != media_version:
+        raise ServiceError(409, "Recording changed. Review before deletion.", "audio.media_changed")
+    deletion_preview.check_revision(deletion_preview.audio(session, audio_id), expected_revision)
     cover_path = item.cover_path
     _commit_database_deletion(session, item)
     delete_managed_cover_file(cover_path)

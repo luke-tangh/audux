@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api } from "../../api";
@@ -15,8 +15,10 @@ import type { ToastType } from "../useToast";
 
 export function useLibraryHealthSettings({
   refresh,
-  notify
+  notify,
+  enabled
 }: {
+  enabled: boolean;
   refresh: () => void;
   notify?: (message: string, type?: ToastType) => void;
 }) {
@@ -24,23 +26,77 @@ export function useLibraryHealthSettings({
   const dialog = useDialog();
   const [summary, setSummary] = useState<LibraryHealthSummary | null>(null);
   const [tasks, setTasks] = useState<LibraryHealthTask[]>([]);
+  const [offsets, setOffsets] = useState<Record<number, number | null>>({});
   const [candidates, setCandidates] = useState<Record<number, SafeRelinkCandidate[]>>({});
   const [action, setAction] = useState<string | null>(null);
 
-  async function load() {
-    const [nextSummary, taskRows] = await Promise.all([
-      api.getLibraryHealth(),
-      api.listLibraryHealthTasks(20)
-    ]);
-    setSummary(nextSummary);
-    setTasks(taskRows);
+  const [cursors, setCursors] = useState<number[]>([0]);
+  const [duplicatePages, setDuplicatePages] = useState<number[]>([0]);
+  const request = useRef(0);
+  const visible = useRef(enabled);
+  const loading = useRef(false);
+
+  async function load(page = cursors, duplicates = duplicatePages, snapshot?: string) {
+    if (!visible.current) return;
+    const sequence = ++request.current;
+    loading.current = true;
+    try {
+      // Read statuses first. A job finishing during the summary request will
+      // then be detected by the next poll instead of leaving a stale summary.
+      const taskRows = await api.listLibraryHealthTasks(20, "panel");
+      if (sequence !== request.current) return;
+      const nextSummary = await api.getLibraryHealth(page[page.length - 1], duplicates[duplicates.length - 1], snapshot);
+      if (sequence !== request.current) return;
+      if (page.length > 1 && !nextSummary.missing_audio.length) {
+        await load(page.slice(0, -1), duplicates);
+        return;
+      }
+      setCursors(page);
+      setDuplicatePages(nextSummary?.duplicate_offset ? duplicates : [0]);
+      setSummary(nextSummary);
+      setTasks(taskRows);
+    } finally {
+      if (sequence === request.current) loading.current = false;
+    }
   }
 
   useEffect(() => {
-    void load().catch(console.error);
-  }, []);
+    visible.current = enabled;
+    if (enabled) void load([0], [0]).catch(console.error);
+    return () => {
+      visible.current = false;
+      request.current++;
+    };
+  }, [enabled]);
 
-  usePolling({ intervalMs: 3000, task: load, onError: console.error });
+  usePolling({
+    enabled,
+    intervalMs: 3000,
+    task: async () => {
+      if (loading.current) return;
+      const sequence = request.current;
+      const rows = await api.listLibraryHealthTasks(20, "status");
+      if (sequence !== request.current) return;
+      if (!summary || rows.length !== tasks.length || rows.some((row, i) =>
+        row.id !== tasks[i].id || row.status !== tasks[i].status)) {
+        await load();
+      } else {
+        setTasks(rows.map((row, i) => ({ ...row, result: tasks[i].result })));
+      }
+    },
+    onError: console.error
+  });
+
+  async function changePage(page: number[], duplicates = duplicatePages) {
+    setAction("page");
+    try {
+      await load(page, duplicates, summary?.missing_snapshot ?? undefined);
+    } catch (error) {
+      notify?.(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setAction(null);
+    }
+  }
 
   async function startCheck() {
     setAction("check");
@@ -95,8 +151,14 @@ export function useLibraryHealthSettings({
   async function findCandidates(audio: MissingAudioHealthItem) {
     setAction(`candidates-${audio.id}`);
     try {
-      const result = await api.findRelinkCandidates(audio.id);
-      setCandidates((current) => ({ ...current, [audio.id]: result.candidates }));
+      const offset = offsets[audio.id] ?? 0;
+      const result = await api.findRelinkCandidates(audio.id, offset);
+      setOffsets(current => ({ ...current, [audio.id]: result.next_offset ?? null }));
+      setCandidates(current => {
+        const existing = offset ? current[audio.id] ?? [] : [];
+        const rows = new Map([...existing, ...result.candidates].map(row => [row.path, row]));
+        return { ...current, [audio.id]: [...rows.values()].sort((a, b) => Number(b.eligible) - Number(a.eligible)) };
+      });
     } catch (error) {
       notify?.(error instanceof Error ? error.message : String(error), "error");
     } finally {
@@ -125,6 +187,7 @@ export function useLibraryHealthSettings({
       });
       if (!confirmed) return;
       await api.commitSafeRelink(audio.id, candidate.path, preview.confirmation);
+      setOffsets(current => ({ ...current, [audio.id]: null }));
       setCandidates((current) => {
         const next = { ...current };
         delete next[audio.id];
@@ -140,12 +203,18 @@ export function useLibraryHealthSettings({
     }
   }
 
+  const next = summary?.next_missing_id;
+  const nextDuplicate = summary?.next_duplicate_offset;
   return {
     summary,
     tasks,
-    candidates,
+    candidates, offsets,
     action,
-    reload: load,
+    reload: () => load(),
+    previousPage: cursors.length > 1 ? () => changePage(cursors.slice(0, -1)) : undefined,
+    nextPage: next ? () => changePage([...cursors, next]) : undefined,
+    previousDuplicates: duplicatePages.length > 1 ? () => changePage(cursors, duplicatePages.slice(0, -1)) : undefined,
+    nextDuplicates: nextDuplicate ? () => changePage(cursors, [...duplicatePages, nextDuplicate]) : undefined,
     startCheck,
     cancelTask,
     retryTask,

@@ -13,7 +13,7 @@ from .time_utils import utc_now_iso
 
 
 logger = logging.getLogger(__name__)
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 11
 APP_DATA_DIR_ENV = "AUDUX_DATA_DIR"
 
 
@@ -99,6 +99,18 @@ def id_values(ids: Iterable[int]):
     return select(values.c.value)
 
 
+def reserve_writer(session: Session) -> None:
+    """Serialize a read-check-write operation even in sqlite3 legacy transaction mode."""
+    session.flush()
+    conn = session.connection()
+    driver = conn.connection.driver_connection
+    if not isinstance(driver, sqlite3.Connection):
+        raise RuntimeError("Audux requires a SQLite connection")
+    if not driver.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+    session.expire_all()
+
+
 def get_session():
     with Session(engine) as session:
         yield session
@@ -180,6 +192,8 @@ def _verified_sqlite_backup(source_path: Path, destination_path: Path):
         with closing(sqlite3.connect(source_path)) as source:
             with closing(sqlite3.connect(temporary_path)) as destination:
                 source.backup(destination)
+                if destination.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                    raise RuntimeError("Could not seal the database snapshot")
 
         with closing(sqlite3.connect(temporary_path)) as verification:
             result = verification.execute("PRAGMA quick_check").fetchone()
@@ -211,6 +225,15 @@ def create_fts_tables(bind=None):
     target = bind or engine
     with target.begin() as conn:
         conn.execute(
+            text("""
+            CREATE TABLE IF NOT EXISTS segment_index_rows (
+                audio_id INTEGER NOT NULL,
+                doc_id INTEGER NOT NULL,
+                PRIMARY KEY (audio_id, doc_id)
+            ) WITHOUT ROWID
+        """)
+        )
+        conn.execute(
             text(
                 """
                 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
@@ -234,10 +257,6 @@ def create_fts_tables(bind=None):
                     segment_index UNINDEXED,
                     start_seconds UNINDEXED,
                     end_seconds UNINDEXED,
-                    title,
-                    author,
-                    description,
-                    tags,
                     transcript
                 );
                 """
@@ -279,6 +298,44 @@ def create_current_schema_objects(bind=None):
     create_fts_tables(target)
 
     statements = [
+        *[
+            f"""
+            CREATE TRIGGER IF NOT EXISTS current_media_{action}
+            BEFORE {action} ON transcripts
+            WHEN NEW.is_current AND NOT EXISTS (
+                SELECT 1 FROM audio_items WHERE id = NEW.audio_id AND media_version = NEW.media_version
+            )
+            BEGIN SELECT RAISE(ABORT, 'current transcript media mismatch'); END
+            """
+            for action in ("INSERT", "UPDATE")
+        ],
+        """
+        CREATE TRIGGER IF NOT EXISTS retire_before_replacement
+        BEFORE UPDATE OF media_version ON audio_items
+        WHEN NEW.media_version != OLD.media_version AND EXISTS (
+            SELECT 1 FROM transcripts WHERE audio_id = NEW.id AND is_current = 1
+        )
+        BEGIN SELECT RAISE(ABORT, 'retire transcript before replacing media'); END
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS invalidate_analysis_inputs
+        AFTER UPDATE OF file_name, title_user, title_original, author_user, author_original, album_user,
+                        album_original, description_user, description_original, duration_seconds, language
+        ON audio_items
+        WHEN OLD.description_ai IS NOT NULL AND NEW.analysis_task_id IS OLD.analysis_task_id
+          AND NEW.analysis_attempt IS OLD.analysis_attempt AND (
+            COALESCE(NULLIF(NEW.title_user, ''), NULLIF(NEW.title_original, ''), NEW.file_name)
+                IS NOT COALESCE(NULLIF(OLD.title_user, ''), NULLIF(OLD.title_original, ''), OLD.file_name) OR
+            NEW.author_user IS NOT OLD.author_user OR NEW.author_original IS NOT OLD.author_original OR
+            NEW.album_user IS NOT OLD.album_user OR NEW.album_original IS NOT OLD.album_original OR
+            NEW.description_user IS NOT OLD.description_user OR NEW.description_original IS NOT OLD.description_original OR
+            NEW.duration_seconds IS NOT OLD.duration_seconds OR NEW.language IS NOT OLD.language
+          )
+        BEGIN
+            UPDATE audio_items SET description_ai=NULL, analysis_task_id=NULL, analysis_attempt=NULL,
+                ai_status=CASE WHEN ai_status='done' THEN 'none' ELSE ai_status END WHERE id=NEW.id;
+        END
+        """,
         """
         CREATE INDEX IF NOT EXISTS ix_audio_items_file_hash
         ON audio_items(file_hash)

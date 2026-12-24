@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.dialects.sqlite import insert
 from sqlmodel import Session, delete, select
 
@@ -23,9 +23,20 @@ AudioId = Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
 
 class PlaybackSession(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    version: Literal[1]
+    version: Literal[2]
+    media_versions: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(max_length=500)
     audio_ids: list[AudioId] = Field(max_length=500)
     current_audio_id: AudioId | None
+    current_index: int | None = Field(default=None, strict=True, ge=0, lt=500)
+
+    @model_validator(mode="after")
+    def validate_position(self):
+        if len(self.media_versions) != len(self.audio_ids):
+            raise ValueError("Every occurrence requires a media version")
+        index = self.current_index
+        if index is not None and (index >= len(self.audio_ids) or self.audio_ids[index] != self.current_audio_id):
+            raise ValueError("Playback position does not match the selected recording")
+        return self
 
 
 class ActivityPosition(BaseModel):
@@ -42,7 +53,7 @@ KEYS = CHOICES.keys() | JSON_VALUES.keys() | {"volume"}
 
 
 def _valid(key: str, value: str) -> bool:
-    if len(value) > 16_384:
+    if len(value) > (81_920 if key == "audux-playback-session" else 16_384):
         return False
     if key in CHOICES:
         return value in CHOICES[key]

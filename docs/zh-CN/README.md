@@ -1,11 +1,13 @@
 # Audux 中文文档
 
+> 目前唯一已发布的版本是 `1.0.0`。当前候选版本为 Audux Lite `2.0.0`。
+
 [返回仓库首页](../../README.md) · [English](../en/README.md) · 简体中文
 
 Audux 是一款本地优先的私人音频知识库应用。它把本地音频扫描、播放与整理、
 Transcript、全文检索以及受控 AI 工作流放在同一个资料库中，并且不会修改原始音频文件。
 
-本文档对应源码候选版 `2.0.0`（数据库 schema v6、归档格式 v1）。公开兼容边界见
+本文档对应当前候选版（数据库 schema v11、归档格式 v5）。公开兼容边界见
 [v2 稳定性与兼容性契约](reference/compatibility.md)。
 
 下载前请核对[发布标签](https://github.com/luke-tangh/audux/releases)。v1.0.0 的 Lite 压缩包
@@ -117,7 +119,7 @@ npm run dev
 - 运行数据默认位于 `~/.audux/`，自动化测试不得使用该目录。
 - 后端只绑定 `127.0.0.1`，敏感 API 受本地随机 Token、Origin 和客户端 Header 保护。
 - 远程 ASR 会发送音频，远程 LLM 会发送 metadata 与 Transcript；两者都必须显式允许。
-- v2.0 沿用数据库 schema v6；没有显式迁移路径的版本不匹配会拒绝启动且不修改数据库。
+- 本开发版使用数据库 schema v11。遇到其他版本时会拒绝启动，原数据库保持不变。
 - Agent 不拥有任意文件、网络或 Shell 权限，正式写入必须经过范围冻结、预览与审批。
 
 具体备份、恢复和 API 调试方式见[数据、备份与安全](user-guide/data-and-security.md)。

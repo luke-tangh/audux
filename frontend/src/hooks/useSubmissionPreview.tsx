@@ -12,15 +12,17 @@ export function useSubmissionPreview() {
     return t(chunked ? "submission.chunks" : "submission.original");
   }
 
-  async function upload(count: number, taskId?: number, note?: string) {
-    const preview = await api.previewUpload(taskId);
+  async function upload(target: Parameters<typeof api.previewUpload>[0]) {
+    const preview = await api.previewUpload(target);
     const confirmed = await dialog.confirm({
       title: t("batch.transcribe.title"),
       message: t("submission.upload", {
-        count, endpoint: preview.endpoint, model: preview.model_name,
+        count: 1, endpoint: preview.endpoint, model: preview.model_name,
         mode: uploadMode(preview.chunking_enabled)
       }),
-      details: taskId ? t("submission.resubmit") : note,
+      details: <><p>{t("organization.audioTarget", { id: preview.audio_id })} · {preview.title}</p>
+        {preview.revision_id != null && <p>{t("detail.transcript.revisionNumber")} #{preview.revision_id}</p>}
+        {"task_id" in target && <p>{t("submission.resubmit")}</p>}</>,
       confirmLabel: t("submission.confirm"),
       tone: "privacy"
     });
@@ -40,6 +42,9 @@ export function useSubmissionPreview() {
       title: t(resume_review ? "submission.resume" : "submission.review"),
       message: resume_review ? t("submission.noUpload") : t("submission.retention"),
       details: <>
+        {preview.members.length > 0 && <ul style={{ maxHeight: 150, overflowY: "auto" }}>
+          {preview.members.map(member => <li key={member.audio_id}>#{member.audio_id} · {member.title}</li>)}
+        </ul>}
         {retry && !resume_review && <p>{t("submission.resubmit")}</p>}
         {asr_ids.length > 0 && <>
           <p>{t("submission.upload", {

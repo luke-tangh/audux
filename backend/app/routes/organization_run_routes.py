@@ -3,18 +3,22 @@ from sqlmodel import Session
 
 from ..db import get_session
 from ..response_schemas import (
+    OrganizationDeletionPreview,
     OrganizationProposalResponse,
     OrganizationProposalPage,
+    OrganizationFailurePage,
     OrganizationRunResponse,
     OrganizationPreviewResponse,
     OkResponse,
 )
 from ..schemas import (
+    ConfirmedOrganizationRun,
+    DeleteRequest,
     OrganizationProposalDecision,
     OrganizationRunApply,
     OrganizationRunCreate,
 )
-from ..services import organization_run_service
+from ..services import deletion_preview, organization_run_service
 
 
 router = APIRouter()
@@ -34,19 +38,26 @@ def preview_run(payload: OrganizationRunCreate, session: Session = Depends(get_s
     return organization_run_service.preview_run(session, payload)
 
 
-@router.get("/organization-runs/{run_id}/retry-preview", response_model=OrganizationPreviewResponse)
+@router.post("/organization-runs/{run_id}/retry-preview", response_model=OrganizationPreviewResponse)
 def preview_retry(run_id: int, session: Session = Depends(get_session)):
     return organization_run_service.preview_retry(session, run_id)
 
 
+@router.get("/organization-runs/{run_id}/deletion-preview", response_model=OrganizationDeletionPreview)
+def preview_delete_run(run_id: int, session: Session = Depends(get_session)):
+    return deletion_preview.organization(session, run_id)
+
+
 @router.delete("/organization-runs/{run_id}", response_model=OkResponse)
-def delete_run(run_id: int, confirm: bool = False, session: Session = Depends(get_session)):
-    return organization_run_service.delete_run(session, run_id, confirm=confirm)
+def delete_run(run_id: int, payload: DeleteRequest, confirm: bool = False, session: Session = Depends(get_session)):
+    return organization_run_service.delete_run(
+        session, run_id, confirm=confirm, expected_revision=payload.expected_revision,
+    )
 
 
 @router.post("/organization-runs", response_model=OrganizationRunResponse)
 def create_organization_run(
-    payload: OrganizationRunCreate,
+    payload: ConfirmedOrganizationRun,
     overview: bool = False,
     session: Session = Depends(get_session),
 ):
@@ -66,6 +77,14 @@ def get_organization_run_status(run_id: int, session: Session = Depends(get_sess
     return organization_run_service.get_run_status(session, run_id)
 
 
+@router.get("/organization-runs/{run_id}/failures", response_model=OrganizationFailurePage)
+def list_failed_targets(
+    run_id: int, limit: int = Query(default=50, ge=1, le=50),
+    offset: int = Query(default=0, ge=0), session: Session = Depends(get_session),
+):
+    return organization_run_service.list_failures(session, run_id, limit, offset)
+
+
 @router.get("/organization-runs/{run_id}/proposals", response_model=OrganizationProposalPage)
 def list_run_proposals(
     run_id: int, limit: int = Query(default=50, ge=1, le=200),
@@ -78,15 +97,15 @@ def list_run_proposals(
     "/organization-runs/{run_id}/cancel",
     response_model=OrganizationRunResponse,
 )
-def cancel_organization_run(run_id: int, overview: bool = False, session: Session = Depends(get_session)):
-    return organization_run_service.cancel_run(session, run_id, overview=overview)
+def cancel_organization_run(run_id: int, expected_attempt: int = Query(ge=1), overview: bool = False, session: Session = Depends(get_session)):
+    return organization_run_service.cancel_run(session, run_id, expected_attempt=expected_attempt, overview=overview)
 
 
 @router.post(
     "/organization-runs/{run_id}/retry",
     response_model=OrganizationRunResponse,
 )
-def retry_organization_run(run_id: int, overview: bool = False, fingerprint: str | None = None, session: Session = Depends(get_session)):
+def retry_organization_run(run_id: int, fingerprint: str = Query(pattern=r"^[0-9a-f]{64}$"), overview: bool = False, session: Session = Depends(get_session)):
     return organization_run_service.retry_run(session, run_id, overview=overview, fingerprint=fingerprint)
 
 

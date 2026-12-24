@@ -95,7 +95,7 @@ describe("database backup maintenance", () => {
     expect(callbacks.onCancelRestore).toHaveBeenCalledOnce();
   });
 
-  it("exports a portable archive and requires a successful dry-run before import", async () => {
+  it.each([false, true])("reports a committed archive import with cleanup_pending=%s", async cleanup => {
     vi.mocked(api.createPortableArchive).mockResolvedValue({
       id: "archive-1",
       file_name: "archive.zip",
@@ -121,9 +121,11 @@ describe("database backup maintenance", () => {
       can_import: true,
       blockers: []
     });
-    vi.mocked(api.executePortableArchiveImport).mockResolvedValue({ ok: true, missing_audio: 2, counts: {} });
+    vi.mocked(api.executePortableArchiveImport).mockResolvedValue({
+      ok: true, schema_version: 11, missing_audio: 2, counts: {}, cleanup_pending: cleanup
+    });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    renderTab();
+    const { notify } = renderTab();
 
     fireEvent.click(screen.getByRole("button", { name: /导出当前格式归档|Export current-format archive/ }));
     await waitFor(() => expect(open).toHaveBeenCalledWith("http://test/archive/archive-1", "_blank"));
@@ -136,6 +138,7 @@ describe("database backup maintenance", () => {
     await waitFor(() => {
       expect(api.executePortableArchiveImport).toHaveBeenCalledWith("import-1", "a".repeat(64));
     });
+    expect(notify).toHaveBeenLastCalledWith(expect.stringMatching(/归档已导入|Archive imported/), cleanup ? "info" : "success");
     open.mockRestore();
   });
 });

@@ -1,3 +1,4 @@
+import { fulfillRecording } from "./player-fixture";
 import { expect, test } from "./test-fixtures";
 import type { Page, Request } from "@playwright/test";
 
@@ -7,6 +8,7 @@ const SESSION_KEY = "audux-playback-session";
 const AUDIO_ITEMS = [
   {
     id: 1,
+    media_version: "fixture",
     file_path: "/library/one.mp3",
     file_name: "one.mp3",
     title_user: "测试音频 1",
@@ -22,6 +24,7 @@ const AUDIO_ITEMS = [
   },
   {
     id: 2,
+    media_version: "fixture",
     file_path: "/library/two.mp3",
     file_name: "two.mp3",
     title_user: "测试音频 2",
@@ -158,18 +161,12 @@ async function mockPlaybackApi(page: Page, state: MockPlaybackState) {
     }
 
     if (url.pathname.endsWith("/ai-suggestions")) {
-      await route.fulfill({ json: { task_id: null, tags: [] }, headers });
+      await route.fulfill({ json: { media_version: "fixture", task_id: null, attempt: null, tags: [] }, headers });
       return;
     }
 
     if (url.pathname.endsWith("/file")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/octet-stream",
-        body: Buffer.from("invalid test audio"),
-        headers
-      });
-      return;
+      return fulfillRecording(route, url, headers, AUDIO_ITEMS);
     }
 
     const detailMatch = url.pathname.match(/^\/audio-items\/(\d+)$/);
@@ -204,7 +201,8 @@ test.describe("playback queue session", () => {
       window.localStorage.setItem(
         key,
         JSON.stringify({
-          version: 1,
+          version: 2,
+          media_versions: ["fixture", "fixture", "fixture"],
           audio_ids: [2, 999, 1],
           current_audio_id: 2
         })
@@ -308,7 +306,8 @@ test.describe("playback queue session", () => {
       window.localStorage.setItem(
         key,
         JSON.stringify({
-          version: 1,
+          version: 2,
+          media_versions: ["fixture", "fixture"],
           audio_ids: [1, 2],
           current_audio_id: 1
         })

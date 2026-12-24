@@ -1,11 +1,11 @@
-# v2 stability and compatibility contract
+# Stability and compatibility contract
 
 [Reference and stability](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/reference/compatibility.md)
 
-This document defines the public compatibility boundary for Audux Lite `2.0.0`. Versions follow SemVer:
-patch releases fix defects without breaking these contracts, minor releases add compatible
-capabilities, and breaking public-contract changes require a new major version.
+This page covers the unreleased Audux Lite `2.0.0` candidate. The major version change
+from `1.0.0`, the only published release, accounts for the breaking changes described below.
+After `2.0.0` ships, breaking changes to its public contract will require another major version.
 
 ## Supported platforms
 
@@ -24,16 +24,16 @@ and verify the ZIP checksum before replacing Lite. Historical releases retain th
 
 ## Data and formats
 
-- Lite 2.0 opens schema v6 libraries from `0.9.0-beta.1` and `1.0.0` directly.
-  Changing the application version does not rewrite library records.
+- The development tree requires a fresh schema v11 database. It rejects v6, v7, v8, v9 and v10 libraries
+  and snapshots. Keep the previous application with its original data directory.
 - Startup can initialize an empty database. If user tables exist, Audux checks for a single valid
-  `app_schema` marker at v6 before creating tables or writing. A missing, invalid or incompatible
+  `app_schema` marker at v11 before creating tables or writing. A missing, invalid or incompatible
   marker blocks startup. This version check cannot rule out other corruption. Snapshot validation
   also runs SQLite `PRAGMA quick_check`.
-- Portable archives are `audux-archive` v1 bound to schema v6. Lite imports only the current format,
-  first through dry-run and then transactionally into an empty library. Both the ZIP and its
-  expanded JSON total are limited to 64 MiB on import and export.
-- Saved-view queries, agent-session exports and restore requests retain format v1.
+- Lite accepts only `audux-archive` v5 with schema v11. It rejects v1, v2, v3 and v4 archives.
+  Each import starts with a dry run. Lite then writes to an empty library in one transaction.
+  The ZIP and its expanded JSON total each have a 64 MiB limit on import and export.
+- Agent conversation exports use v2. Saved-view queries and restore requests retain format v1.
 - The 2.0 major release retires the companion manifest, installer and local inference. Only the
   external ASR contract remains. Old local settings and task snapshots do not enable uploads.
   See [migration steps](../user-guide/configuration.md#set-up-transcription).

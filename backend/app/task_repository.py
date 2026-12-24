@@ -1,30 +1,30 @@
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional, cast
 
-from sqlalchemy import CursorResult, update
+from sqlalchemy import CursorResult, select as sql_select, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from . import db
-from .asr_config import parse_task_input_payload
 from .logger import get_logger
-from .models import AITask, AudioItem, Transcript, now_iso
+from .models import AITask, AudioItem, TaskAttempt, Transcript, now_iso
+from .modules.jobs import analysis
+from .modules.jobs.inputs import task_inputs
 from .modules.retrieval.indexes import stage_index_refresh
-from .task_runtime import claim_next_pending, request_cancel, transition
+from .services.errors import ServiceError
+from .services.media_paths import path_within_configured_root, probe_file, set_audio_availability
 from .services.task_state import (
     BUSY_AUDIO_TASK_STATUSES as ACTIVE_TASK_STATUSES,
     CANCEL_REQUEST_STATUSES,
-    parse_task_output_payload,
     INTERRUPTED_AI_TASK_STATUSES as INTERRUPTED_TASK_STATUSES,
+    is_unique_constraint_error,
+    parse_task_payload,
 )
-
+from .task_runtime import TaskCanceled, claim_next_pending, request_cancel, transition
 
 logger = get_logger(__name__)
-
-
-class TaskCanceled(Exception):
-    pass
 
 
 class ActiveTaskConflict(Exception):
@@ -39,14 +39,6 @@ class TaskSnapshot:
     input_payload: dict
 
 
-def _is_unique_constraint_error(error: IntegrityError) -> bool:
-    message = str(getattr(error, "orig", error)).lower()
-    return (
-        "unique constraint failed" in message
-        or "ux_ai_tasks_active" in message
-    )
-
-
 def _snapshot_task(task: AITask) -> TaskSnapshot:
     if task.id is None:
         raise ValueError("Task id is missing")
@@ -55,7 +47,7 @@ def _snapshot_task(task: AITask) -> TaskSnapshot:
         id=int(task.id),
         audio_id=int(task.audio_id),
         task_type=str(task.task_type),
-        input_payload=parse_task_input_payload(task.input_payload),
+        input_payload=parse_task_payload(task.input_payload),
     )
 
 
@@ -65,6 +57,18 @@ def create_task(
     task_type: str,
     input_payload: dict | None = None,
 ) -> AITask:
+    audio = session.get(AudioItem, audio_id)
+    if audio:
+        path = None
+        if task_type == "transcribe" and not audio.is_missing:
+            try:
+                path, _ = path_within_configured_root(session, audio.file_path)
+            except ServiceError:
+                # Internal bookkeeping tasks may reference detached audio. The worker rechecks paths.
+                pass
+        if task_type == "analyze":
+            input_payload = {**(input_payload or {}), "source": analysis.current_source(session, audio)}
+        input_payload = task_inputs(session, audio, task_type, input_payload, path=path)
     task = AITask(
         audio_id=audio_id,
         task_type=task_type,
@@ -79,7 +83,7 @@ def create_task(
     except IntegrityError as e:
         session.rollback()
 
-        if _is_unique_constraint_error(e):
+        if is_unique_constraint_error(e):
             raise ActiveTaskConflict(
                 "Another active task already exists for this audio item and task type"
             ) from e
@@ -109,27 +113,10 @@ def get_active_task(
     return session.exec(stmt).first()
 
 
-def is_task_canceled(session: Session, task_id: int) -> bool:
-    session.expire_all()
-    task = session.get(AITask, task_id)
-    return bool(task and task.status in CANCEL_REQUEST_STATUSES)
-
-
 def _is_task_canceled_by_id(task_id: int) -> bool:
     with Session(db.engine) as session:
         status = session.exec(select(AITask.status).where(AITask.id == task_id)).first()
         return status is None or status in CANCEL_REQUEST_STATUSES
-
-
-def set_audio_task_status(
-    session: Session,
-    audio_id: int,
-    task_type: str,
-    status: str,
-):
-    _set_audio_task_status_no_commit(session, audio_id, task_type, status)
-    if session.dirty:
-        session.commit()
 
 
 def _set_audio_task_status_no_commit(
@@ -150,6 +137,89 @@ def _set_audio_task_status_no_commit(
 
     audio.updated_at = now_iso()
     session.add(audio)
+
+
+def _release_stale_status(session: Session, audio: AudioItem, task: AITask) -> None:
+    """Rebuild only a busy indicator left by a retired attempt."""
+    transcribing = task.task_type == "transcribe"
+    status = audio.transcript_status if transcribing else audio.ai_status
+    if status not in ACTIVE_TASK_STATUSES or task.status in ACTIVE_TASK_STATUSES:
+        return
+    if get_active_task(session, task.audio_id, task.task_type, exclude_task_id=task.id):
+        return
+    if transcribing:
+        has_output = session.exec(
+            select(Transcript.id).where(
+                Transcript.audio_id == task.audio_id,
+                Transcript.media_version == audio.media_version,
+                col(Transcript.is_current).is_(True),
+                Transcript.status == "done",
+            )
+        ).first() is not None
+    else:
+        has_output = audio.analysis_task_id is not None
+    _set_audio_task_status_no_commit(
+        session, task.audio_id, task.task_type, "done" if has_output else "none"
+    )
+
+
+def _matches_recording(inputs: dict, audio: AudioItem) -> bool:
+    return (
+        inputs.get("media_version", audio.media_version) == audio.media_version
+        and inputs.get("public_id", audio.public_id) == audio.public_id
+    )
+
+
+def reconcile_restored_tasks(session: Session, timestamp: str) -> None:
+    """Reconcile only active indicators, before retiring the snapshot's tasks."""
+    rows = (
+        sql_select(AudioItem, col(AITask.task_type), col(AITask.input_payload),
+                   col(Transcript.id), col(Transcript.generated_at), col(Transcript.status))
+        .join(AITask, col(AITask.audio_id) == col(AudioItem.id))
+        .outerjoin(Transcript, (col(Transcript.audio_id) == col(AudioItem.id))
+                   & (col(Transcript.media_version) == col(AudioItem.media_version))
+                   & col(Transcript.is_current).is_(True))
+        .where(col(AITask.status).in_(ACTIVE_TASK_STATUSES))
+    )
+    updates = []
+    for audio, kind, payload, rid, generated, status in session.execute(rows.execution_options(yield_per=500)):
+        inputs = parse_task_payload(payload)
+        valid = _matches_recording(inputs, audio)
+        if kind == "transcribe":
+            column = "transcript_status"
+            has_result = status == "done"
+        elif kind == "analyze":
+            column = "ai_status"
+            has_result = audio.analysis_task_id is not None
+            if "source" in inputs:
+                valid = valid and inputs["source"] == analysis.source(audio, (rid, generated) if rid else None)
+        else:
+            continue
+        if valid or getattr(audio, column) in ACTIVE_TASK_STATUSES:
+            value = "canceled" if valid else "done" if has_result else "none"
+            updates.append({"id": audio.id, column: value, "updated_at": timestamp})
+    if updates:
+        session.execute(update(AudioItem), updates)
+
+
+def publish_task_status(session: Session, task: AITask) -> None:
+    """Keep the task audit even when its failure no longer describes the recording."""
+    audio = session.get(AudioItem, task.audio_id, populate_existing=True)
+    if audio is None:
+        return
+    inputs = parse_task_payload(task.input_payload)
+    if not _matches_recording(inputs, audio):
+        _release_stale_status(session, audio, task)
+        return
+    if task.status == "failed" and task.error_code == "audio.file_missing":
+        available = probe_file(Path(audio.file_path))
+        if available is not None:
+            set_audio_availability(session, audio, available)
+        if available:
+            # The file was restored or relinked before the worker published its error.
+            _release_stale_status(session, audio, task)
+            return
+    _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, task.status)
 
 
 def complete_task(session: Session, task_id: int, output: dict) -> None:
@@ -191,6 +261,24 @@ def stage_retry(session: Session, task: AITask, input_payload: str | None) -> No
     )
     if cast(CursorResult, changed).rowcount != 1:
         raise ActiveTaskConflict()
+    assert task.id is not None
+    session.add(
+        TaskAttempt(
+            task_id=task.id,
+            attempt=task.retry_count,
+            **task.model_dump(
+                include={
+                    "status",
+                    "input_payload",
+                    "output_payload",
+                    "error_code",
+                    "error_message",
+                    "started_at",
+                    "finished_at",
+                }
+            ),
+        )
+    )
     _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, "pending")
 
 
@@ -198,14 +286,14 @@ def request_task_cancel(session: Session, task_id: int) -> AITask | None:
     """Never overwrite a concurrently committed completion with a stale cancel."""
     task, changed = request_cancel(session, AITask, task_id)
     if task and changed:
-        _set_audio_task_status_no_commit(session, task.audio_id, task.task_type, task.status)
+        publish_task_status(session, task)
     return task
 
 
 def _task_has_completed_output(session: Session, task: AITask) -> bool:
     # A previous successful run may still have a current transcript/description.
     # Only an output recorded by this attempt is evidence of completion.
-    payload = parse_task_output_payload(task.output_payload)
+    payload = parse_task_payload(task.output_payload)
     if task.task_type == "transcribe":
         revision_id = payload.get("revision_id")
         if type(revision_id) is not int:
@@ -258,12 +346,7 @@ def recover_interrupted_tasks() -> int:
             task.updated_at = now_iso()
             session.add(task)
 
-            _set_audio_task_status_no_commit(
-                session,
-                task.audio_id,
-                task.task_type,
-                final_status,
-            )
+            publish_task_status(session, task)
 
             if final_status == "done":
                 stage_index_refresh(session, task.audio_id)
@@ -287,12 +370,7 @@ def finalize_canceled_task(session: Session, task_id: int):
     task.finished_at = task.finished_at or now_iso()
     task.updated_at = now_iso()
     session.add(task)
-    _set_audio_task_status_no_commit(
-        session,
-        task.audio_id,
-        task.task_type,
-        "canceled",
-    )
+    publish_task_status(session, task)
     session.commit()
 
 

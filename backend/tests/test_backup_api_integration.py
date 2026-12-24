@@ -62,6 +62,7 @@ class TestBackupApiIntegration(ApiIntegrationTest):
 
         scheduled = self.client.post(
             f"/maintenance/database-backups/{created['id']}/restore",
+            json={"expected_sha256": preflight.json()["backup"]["sha256"]},
             headers=self.auth_headers(include_client=True),
         )
         assert scheduled.status_code == 200, scheduled.text

@@ -13,8 +13,6 @@ type UsePlaylistActionsParams = {
   selectedPlaylistId: number | null;
   setAudioItems: Dispatch<SetStateAction<AudioItem[]>>;
   setAudioTotal: Dispatch<SetStateAction<number>>;
-  selected: AudioItem | null;
-  setSelected: Dispatch<SetStateAction<AudioItem | null>>;
   notify: Notify;
   refresh: () => void;
 };
@@ -23,8 +21,6 @@ export function usePlaylistActions({
   selectedPlaylistId,
   setAudioItems,
   setAudioTotal,
-  selected,
-  setSelected,
   notify,
   refresh
 }: UsePlaylistActionsParams) {
@@ -52,10 +48,6 @@ export function usePlaylistActions({
       );
 
       setAudioTotal((value) => Math.max(0, value - 1));
-
-      if (selected?.id === item.id) {
-        setSelected(null);
-      }
 
       notify(t("playlist.removed"), "success");
       refresh();

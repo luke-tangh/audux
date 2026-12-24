@@ -38,8 +38,8 @@ export function useLibraryController() {
     audioItems, setAudioItems, audioTotal, setAudioTotal, audioHasMore,
     searchLimited, searchLimit, facets, selected, setSelected,
     smartPlaylistRefreshedAt, setSmartPlaylistRefreshedAt,
-    playbackQueueValidationToken, ensureBackendReady, loading, refreshing, loadingMore,
-    loadError, initialized, startupState, startupError, refresh, retryStartup, loadMoreAudioItems
+    batchRevision, playbackQueueValidationToken, ensureBackendReady, loading, refreshing, loadingMore,
+    loadError, initialized, startupState, startupError, refresh, refreshBatchResults, retryStartup, loadMoreAudioItems
   } = useAudioPages(query, navigation, notify);
   const selection = useAudioSelection({ items: audioItems, notify });
   const activePlaylist = playlists.find((playlist) => playlist.id === selectedPlaylistId);
@@ -60,7 +60,7 @@ export function useLibraryController() {
   const {
     activeSavedView,
     activeSavedViewId,
-    setActiveSavedViewId
+    deactivate: deactivateSavedView
   } = savedViewController;
 
   function openSettings() {
@@ -68,7 +68,7 @@ export function useLibraryController() {
     setSelectedTag(undefined);
     setSelectedLibraryRootId(undefined);
     setSelectedPlaylistId(null);
-    setActiveSavedViewId(null);
+    deactivateSavedView();
   }
 
   const playback = usePlaybackQueue({
@@ -81,7 +81,9 @@ export function useLibraryController() {
   });
 
   const batchTasks = useBatchTasks({
+    batchRevision, queryKey,
     view,
+    activeSavedViewId,
     selectedPlaylistId,
     searchLimited,
     searchLimit,
@@ -90,10 +92,11 @@ export function useLibraryController() {
     buildAudioListParams: currentAudioListParams,
     buildPlaylistListParams: currentPlaylistListParams,
     notify,
-    refresh
+    refresh: refreshBatchResults
   });
 
   const batchOrganization = useBatchOrganization({
+    mediaVersions: selection.versions,
     selectedAudioIds: Array.from(selection.selectedAudioIds),
     tags,
     playlists: manualPlaylists,
@@ -106,8 +109,6 @@ export function useLibraryController() {
     selectedPlaylistId,
     setAudioItems,
     setAudioTotal,
-    selected,
-    setSelected,
     notify,
     refresh
   });
@@ -143,7 +144,7 @@ export function useLibraryController() {
     : smartPlaylistSubtitle || defaultListCopy.listSubtitle;
 
   function openPlaylist(playlist: Playlist) {
-    setActiveSavedViewId(null);
+    deactivateSavedView();
     setView("playlist");
     setSelectedPlaylistId(playlist.id);
     setSelectedTag(undefined);
@@ -224,11 +225,13 @@ export function useLibraryController() {
     setSelected,
     selectionMode: selection.selectionMode,
     selectedAudioIds: selection.selectedAudioIds,
+    selectedMediaVersions: selection.versions,
 
     playing: playback.playing,
     playbackQueue: playback.playbackQueue,
     playingIndex: playback.playingIndex,
     playRequestId: playback.playRequestId,
+    playStartSeconds: playback.playStartSeconds,
 
     q,
     setQ,
@@ -262,6 +265,7 @@ export function useLibraryController() {
     isSmartPlaylist,
 
     loading,
+    batchReady: Boolean(batchRevision),
     refreshing,
     loadingMore,
     loadError,
@@ -300,8 +304,10 @@ export function useLibraryController() {
     toggleSelectAllLoaded: selection.toggleAllLoaded,
     clearAudioSelection: selection.clear,
 
+    playQueueIndex: playback.playQueueIndex,
     playAudio: playback.playAudio,
     playAudioAt: playback.playAudioAt,
+    playReferencedAudio: playback.playReferencedAudio,
     addToQueue: playback.addToQueue,
     playNextAudio: playback.playNextAudio,
     playPrevious: playback.playPrevious,

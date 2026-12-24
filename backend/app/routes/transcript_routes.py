@@ -8,6 +8,8 @@ from ..schemas import (
     TranscriptChapterMerge,
     TranscriptChapterUpdate,
     TranscriptCreate,
+    TranscriptDeleteRequest,
+    TranscriptEntryVersion,
     TranscriptIssueUpdate,
     TranscriptSegmentsUpdate,
     TranscriptUpdate,
@@ -17,12 +19,13 @@ from ..response_schemas import (
     OkResponse,
     TranscriptChapterResponse,
     TranscriptDeleteResponse,
+    TranscriptDeletionPreview,
     TranscriptDiagnosticResponse,
     TranscriptIssueResponse,
     TranscriptResponse,
     TranscriptRevisionResponse,
 )
-from ..services import transcript_service
+from ..services import deletion_preview, transcript_service
 
 
 router = APIRouter()
@@ -121,12 +124,17 @@ def update_transcript_segments(
     )
 
 
+@router.get("/audio-items/{audio_id}/transcript/deletion-preview", response_model=TranscriptDeletionPreview)
+def preview_transcript_deletion(audio_id: int, session: Session = Depends(get_session)):
+    return deletion_preview.transcript(session, audio_id)
+
+
 @router.delete(
     "/audio-items/{audio_id}/transcript",
     response_model=TranscriptDeleteResponse,
 )
-def delete_transcript(audio_id: int, session: Session = Depends(get_session)):
-    return transcript_service.delete_transcript(session, audio_id)
+def delete_transcript(audio_id: int, payload: TranscriptDeleteRequest, session: Session = Depends(get_session)):
+    return transcript_service.delete_transcript(session, audio_id, payload)
 
 
 @router.post(
@@ -222,6 +230,7 @@ def update_transcript_chapter(
 )
 def delete_transcript_chapter(
     audio_id: int,
+    payload: TranscriptEntryVersion,
     chapter_id: int,
     session: Session = Depends(get_session),
 ):
@@ -229,4 +238,5 @@ def delete_transcript_chapter(
         session,
         audio_id,
         chapter_id,
+        payload,
     )

@@ -81,7 +81,7 @@ def main() -> None:
             before_restore = session.exec(
                 select(func.count()).select_from(Transcript)
             ).one()
-            pending = backup_service.schedule_database_restore(session, snapshot["id"])
+            pending = backup_service.schedule_database_restore(session, snapshot["id"], snapshot["sha256"])
 
         backup_service.initialize_database_with_pending_restore()
 

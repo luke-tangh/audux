@@ -18,7 +18,12 @@ class TestBatchOrganizationApi(ApiIntegrationTest):
         return self.client.post(
             "/audio-items/batch/organize",
             headers=self.auth_headers(include_client=True),
-            json=payload,
+            json={
+                "media_versions": {
+                    self.first.id: self.first.media_version, self.second.id: self.second.media_version
+                },
+                **payload,
+            },
         )
 
     def test_add_and_remove_tags_reports_duplicates_and_invalid_audio(self):
@@ -158,13 +163,14 @@ class TestBatchOrganizationApi(ApiIntegrationTest):
             ]
             session.add_all(additional)
             session.commit()
-            audio_ids = [self.first.id, self.second.id] + [
-                int(audio.id) for audio in additional if audio.id is not None
-            ]
+            versions = {
+                audio.id: audio.media_version for audio in [self.first, self.second, *additional]
+            }
 
         response = self.organize(
             {
-                "audio_ids": audio_ids,
+                "audio_ids": list(versions),
+                "media_versions": versions,
                 "action": "set_favorite",
                 "is_favorite": True,
             }

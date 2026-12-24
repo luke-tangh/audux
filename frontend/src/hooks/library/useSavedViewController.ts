@@ -69,7 +69,9 @@ export function useSavedViewController({
 }: SavedViewControllerOptions) {
   const { t } = useTranslation();
   const dialog = useDialog();
-  const [activeSavedViewId, setActiveSavedViewId] = useState<number | null>(null);
+  // Navigation refreshes may update labels, but cannot confirm another window's filters.
+  const [applied, setApplied] = useState<Pick<SavedView, "id" | "query_revision"> | null>(null);
+  const activeSavedViewId = applied?.id ?? null;
   const activeSavedView = savedViews.find((row) => row.id === activeSavedViewId);
 
   function currentQuery(): SavedViewQuery | null {
@@ -97,12 +99,12 @@ export function useSavedViewController({
   );
 
   function deactivate() {
-    setActiveSavedViewId(null);
+    setApplied(null);
   }
 
   function apply(savedView: SavedView) {
     if (!savedView.query) {
-      setActiveSavedViewId(savedView.id);
+      setApplied(savedView);
       notify(t("savedViews.definitionInvalid"), "error");
       return;
     }
@@ -122,7 +124,7 @@ export function useSavedViewController({
     setMissingFilter(savedView.query.missing_filter);
     setSortMode(savedView.query.sort);
     setSelectedPlaylistId(null);
-    setActiveSavedViewId(savedView.id);
+    setApplied(savedView);
 
     if (savedView.invalid_references.length > 0) {
       const conditions = savedView.invalid_references
@@ -154,7 +156,7 @@ export function useSavedViewController({
     if (name === null) return;
     try {
       const created = await api.createSavedView(name.trim(), nextQuery);
-      setActiveSavedViewId(created.id);
+      setApplied(created);
       await loadNavigation();
       notify(t("savedViews.created"), "success");
     } catch (error) {
@@ -162,15 +164,25 @@ export function useSavedViewController({
     }
   }
 
+  async function handleEditError(error: unknown) {
+    notify(error instanceof Error ? error.message : String(error), "error");
+    if ((error as { status?: number })?.status === 409) {
+      await loadNavigation().catch(() => undefined);
+    }
+  }
+
   async function updateActive() {
     const nextQuery = currentQuery();
-    if (!activeSavedView || !nextQuery) return;
+    if (!activeSavedView || !applied || !nextQuery) return;
     try {
-      await api.updateSavedView(activeSavedView.id, { query: nextQuery });
+      const updated = await api.updateSavedView(activeSavedView.id, {
+        query: nextQuery, expected_query_revision: applied.query_revision
+      });
+      setApplied(current => current === applied ? updated : current);
       await loadNavigation();
       notify(t("savedViews.updated"), "success");
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
+      await handleEditError(error);
     }
   }
 
@@ -191,11 +203,11 @@ export function useSavedViewController({
     });
     if (name === null) return;
     try {
-      await api.updateSavedView(savedView.id, { name: name.trim() });
+      await api.updateSavedView(savedView.id, { name: name.trim(), expected_name: savedView.name });
       await loadNavigation();
       notify(t("savedViews.renamed"), "success");
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
+      await handleEditError(error);
     }
   }
 
@@ -214,11 +226,11 @@ export function useSavedViewController({
     try {
       const copied = await api.copySavedView(savedView.id, name.trim());
       await loadNavigation();
-      setActiveSavedViewId(copied.id);
+      setApplied(copied);
       if (copied.query) apply(copied);
       notify(t("savedViews.copied"), "success");
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
+      await handleEditError(error);
     }
   }
 
@@ -233,12 +245,12 @@ export function useSavedViewController({
     });
     if (!ok) return;
     try {
-      await api.deleteSavedView(savedView.id);
-      if (activeSavedViewId === savedView.id) setActiveSavedViewId(null);
+      await api.deleteSavedView(savedView);
+      setApplied(current => current?.id === savedView.id ? null : current);
       await loadNavigation();
       notify(t("savedViews.deleted"), "success");
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
+      await handleEditError(error);
     }
   }
 
@@ -246,23 +258,20 @@ export function useSavedViewController({
     const currentIndex = savedViews.findIndex((row) => row.id === savedViewId);
     const targetIndex = currentIndex + direction;
     if (currentIndex < 0 || targetIndex < 0 || targetIndex >= savedViews.length) return;
-    const reordered = [...savedViews];
-    [reordered[currentIndex], reordered[targetIndex]] = [
-      reordered[targetIndex],
-      reordered[currentIndex]
-    ];
     try {
-      await api.reorderSavedViews(reordered.map((row) => row.id));
+      await api.moveSavedView(savedViewId, {
+        direction: direction === -1 ? "up" : "down",
+        expected_neighbor_id: savedViews[targetIndex].id
+      });
       await loadNavigation();
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
+      await handleEditError(error);
     }
   }
 
   return {
     activeSavedView,
     activeSavedViewId,
-    setActiveSavedViewId,
     canSave: isSavableView(view),
     isDirty,
     deactivate,

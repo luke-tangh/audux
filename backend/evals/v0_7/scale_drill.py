@@ -18,18 +18,19 @@ def main() -> None:
     tracemalloc.start()
 
     try:
-        from sqlalchemy import event, insert
+        from sqlalchemy import case, event, insert, update
         from sqlmodel import Session
 
         from app import db, organization_tasks
         from app.schemas import OrganizationRunCreate
         from app.services import audio_service, organization_run_service
-        from app.models import AudioItem
+        from app.models import AudioItem, OrganizationRun, OrganizationRunTarget
         from app.modules.retrieval.indexes import stage_index_refresh
         from app.schemas import AgentConversationCreate, AgentRunCreate, AgentScope
         from app.services.agent_service import (
             cancel_run,
             create_conversation,
+            preview_scope,
             create_run,
         )
         from app.services.retrieval_service import search_segments
@@ -76,10 +77,10 @@ def main() -> None:
 
             conversation = create_conversation(
                 session,
-                AgentConversationCreate(scope=AgentScope(kind="library")),
+                AgentConversationCreate(expected_scope_revision=preview_scope(session, AgentScope())["scope_revision"]),
             )
             run = create_run(
-                session, conversation["id"], AgentRunCreate(content="needle9999")
+                session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content="needle9999")
             )
             cancel_started = time.perf_counter()
             canceled = cancel_run(session, run["id"])
@@ -115,7 +116,9 @@ def main() -> None:
         assert database_bytes < 128 * 1024 * 1024
         tracemalloc.stop()
         with Session(db.engine) as session:
-            run = organization_run_service.create_run(session, OrganizationRunCreate(), overview=True)
+            payload = OrganizationRunCreate()
+            payload.preview_fingerprint = organization_run_service.preview_run(session, payload)["fingerprint"]
+            run = organization_run_service.create_run(session, payload, overview=True)
             assert run["target_count"] == item_count
             assert organization_tasks.claim_next_pending_run(session).id == run["id"]
 
@@ -139,6 +142,23 @@ def main() -> None:
             assert status["steps"][0]["processed_count"] == item_count
             metrics["organization_status_bytes"] = len(json.dumps(status).encode())
             assert metrics["organization_status_bytes"] < 8192
+            for mode, failures in (("success", 0), ("mixed", item_count // 2), ("failed", item_count)):
+                target = OrganizationRunTarget
+                failed = target.audio_id <= failures
+                session.execute(update(target).where(target.run_id == run["id"]).values(
+                    status=case((failed, "failed"), else_="done"),
+                    error_message=case((failed, "No transcript available"), else_=None),
+                ))
+                session.execute(update(OrganizationRun).where(OrganizationRun.id == run["id"]).values(
+                    status="failed" if failures == item_count else "done", failed_count=failures,
+                ))
+                session.commit()
+                overview = organization_run_service.get_run(session, run["id"], overview=True)
+                assert len(overview["targets"]) == min(50, failures)
+                assert sum(overview["failure_counts"].values()) == failures
+                size = len(json.dumps(overview).encode())
+                metrics[f"organization_{mode}_overview_bytes"] = size
+                assert size < 32_768
             for start in range(item_count, 50_000, 1000):
                 session.execute(insert(AudioItem), [
                     dict(file_path=str(runtime_path / "library" / f"audio-{i}.mp3"),

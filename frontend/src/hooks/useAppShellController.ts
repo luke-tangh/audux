@@ -109,7 +109,7 @@ export function useAppShellController({
 
   async function openInspector(item: AudioItem) {
     if (selected?.id !== item.id && !(await confirmDiscardInspectorChanges())) return;
-    setInspectorDirty(false);
+    if (selected?.id !== item.id) setInspectorDirty(false);
     setSelected(item);
     setInspectorOpen(true);
   }

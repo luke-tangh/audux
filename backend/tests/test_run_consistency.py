@@ -2,10 +2,10 @@ import asyncio
 import json
 
 import pytest
-from app import agent_tasks, organization_tasks, tasks
+from app import agent_tasks, organization_tasks, task_repository, tasks
 from app.models import AITask, AudioItem, OrganizationRun, Transcript
 from app.providers import LLMCapabilities
-from app.schemas import AgentConversationCreate, AgentRunCreate, OrganizationRunCreate
+from app.schemas import AgentRunCreate, OrganizationRunCreate
 from app.search import search_audio_ids
 from app.services import (
     agent_service,
@@ -15,7 +15,8 @@ from app.services import (
 )
 from app.services.statistics_queries import library_statistics
 from sqlmodel import Session, select
-from tests.api_test_support import ApiIntegrationTest
+from tests.api_test_support import ApiIntegrationTest, confirmed_organization
+from tests.api_test_support import confirmed_conversation
 
 
 class TestRunConsistency(ApiIntegrationTest):
@@ -43,8 +44,8 @@ class TestRunConsistency(ApiIntegrationTest):
 
     def start_agent(self):
         with Session(self.engine) as session:
-            conversation = agent_service.create_conversation(session, AgentConversationCreate())
-            agent_service.create_run(session, conversation["id"], AgentRunCreate(content="syntheticmarker"))
+            conversation = agent_service.create_conversation(session, confirmed_conversation(session))
+            agent_service.create_run(session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content="syntheticmarker"))
             return agent_tasks.claim_next_pending_agent_run(session).id
 
     def test_cancel_twice_during_chat(self, monkeypatch):
@@ -65,10 +66,10 @@ class TestRunConsistency(ApiIntegrationTest):
 
     def test_repeated_organization_cancel_survives_late_completion(self):
         with Session(self.engine) as session:
-            run_id = organization_run_service.create_run(session, OrganizationRunCreate())["id"]
+            run_id = organization_run_service.create_run(session, confirmed_organization(session, OrganizationRunCreate()))["id"]
             organization_tasks.claim_next_pending_run(session)
             for _ in range(2):
-                assert organization_run_service.cancel_run(session, run_id)["status"] == "cancel_requested"
+                assert organization_run_service.cancel_run(session, run_id, expected_attempt=1)["status"] == "cancel_requested"
         organization_tasks._finish(run_id, "done")
         organization_tasks._finish(run_id, "failed")
         with Session(self.engine) as session:
@@ -96,7 +97,7 @@ class TestRunConsistency(ApiIntegrationTest):
     @pytest.mark.parametrize("change_during", [True, False])
     def test_analysis_bound_to_revision(self, monkeypatch, change_during):
         with Session(self.engine) as session:
-            task_id = tasks.create_task(session, self.audio_id, "analyze").id
+            task_id = task_repository.create_task(session, self.audio_id, "analyze").id
 
         async def complete(**kwargs):
             if change_during:
@@ -114,12 +115,14 @@ class TestRunConsistency(ApiIntegrationTest):
             task = session.get(AITask, task_id)
             assert task.status == ("failed" if change_during else "done")
             assert session.get(AudioItem, self.audio_id).description_ai is None
+            if not change_during:
+                assert session.get(AudioItem, self.audio_id).ai_status == "none"
             assert not audio_service.get_audio_ai_suggestions(session, self.audio_id)["tags"]
             assert not search_audio_ids(session, "oldmarker")
 
     def test_canceled_retry_keeps_content_in_filters(self):
         with Session(self.engine) as session:
-            task = tasks.create_task(session, self.audio_id, "transcribe")
+            task = task_repository.create_task(session, self.audio_id, "transcribe")
             from app.task_repository import request_task_cancel
 
             request_task_cancel(session, task.id)
@@ -130,7 +133,7 @@ class TestRunConsistency(ApiIntegrationTest):
 
     def test_metadata_change_during_analysis_discards_response(self, monkeypatch):
         with Session(self.engine) as session:
-            task_id = tasks.create_task(session, self.audio_id, "analyze").id
+            task_id = task_repository.create_task(session, self.audio_id, "analyze").id
 
         async def complete(**kwargs):
             with Session(self.engine) as session:
@@ -146,7 +149,7 @@ class TestRunConsistency(ApiIntegrationTest):
 
     def test_review_pages_and_cancellation(self):
         with Session(self.engine) as session:
-            run_id = organization_run_service.create_run(session, OrganizationRunCreate())["id"]
+            run_id = organization_run_service.create_run(session, confirmed_organization(session, OrganizationRunCreate()))["id"]
             for index in range(51):
                 organization_run_service.add_proposal(
                     session,
@@ -170,21 +173,21 @@ class TestRunConsistency(ApiIntegrationTest):
         full = self.client.get(base, headers=self.auth_headers()).json()
         assert full["proposals"] == [*first["proposals"], *second["items"]]
         headers = self.auth_headers(include_client=True)
-        self.client.post(f"{base}/cancel", headers=headers).raise_for_status()
+        self.client.post(f"{base}/cancel", params={"expected_attempt": 1}, headers=headers).raise_for_status()
         last_id = second["items"][0]["id"]
         assert (
             self.client.request(
-                "PATCH", f"/organization-proposals/{last_id}", headers=headers, json={"decision": "accepted"}
+                "PATCH", f"/organization-proposals/{last_id}", headers=headers, json={**self.review_params(run_id), "decision": "accepted"}
             ).status_code
             == 409
         )
-        assert self.client.post(f"{base}/apply", headers=headers, json={}).status_code == 409
+        assert self.client.post(f"{base}/apply", headers=headers, json=self.review_params(run_id)).status_code == 409
         assert self.client.get(base, headers=headers).json()["status"] == "canceled"
 
     @pytest.mark.parametrize("cancel", [True, False])
     def test_organization_checks_source_and_cancel_at_publication(self, monkeypatch, cancel):
         with Session(self.engine) as session:
-            run_id = organization_run_service.create_run(session, OrganizationRunCreate())["id"]
+            run_id = organization_run_service.create_run(session, confirmed_organization(session, OrganizationRunCreate()))["id"]
             organization_tasks.claim_next_pending_run(session)
         invoked = []
 
@@ -192,7 +195,7 @@ class TestRunConsistency(ApiIntegrationTest):
             invoked.append(True)
             if cancel:
                 with Session(self.engine) as session:
-                    organization_run_service.cancel_run(session, run_id)
+                    organization_run_service.cancel_run(session, run_id, expected_attempt=1)
             else:
                 self.revise()
             return {"choices": [{"message": {"content": "{}"}}]}
@@ -312,11 +315,12 @@ class TestRunConsistency(ApiIntegrationTest):
         from app.models import OrganizationRunTarget
         from app.schemas import OrganizationRunOptions
 
-        audio_id = self.add_audio(self.root_path / "waiting.wav", root_id=None).id
+        root = self.add_library_root(self.root_path / "waiting")
+        audio_id = self.add_audio(self.root_path / "waiting" / "waiting.wav", root_id=root.id).id
         with Session(self.engine) as session:
-            task_id = tasks.create_task(session, audio_id, "transcribe").id
+            task_id = task_repository.create_task(session, audio_id, "transcribe").id
             payload = OrganizationRunCreate(options=OrganizationRunOptions(transcribe_missing=True))
-            run_id = organization_run_service.create_run(session, payload)["id"]
+            run_id = organization_run_service.create_run(session, confirmed_organization(session, payload))["id"]
             organization_tasks.claim_next_pending_run(session)
         asyncio.run(organization_tasks._run_preflight_stage(run_id))
         assert organization_tasks._prepare_transcriptions(run_id, True) == [audio_id]
@@ -334,6 +338,7 @@ class TestRunConsistency(ApiIntegrationTest):
                 source_type="asr",
             )
             revision_id = revision.id
+            session.get(AITask, task_id).output_payload = json.dumps({"revision_id": revision_id})
             session.commit()
         assert not organization_tasks._transcriptions_pending(run_id, [task_id])
         organization_tasks._complete_transcriptions(run_id, 1)

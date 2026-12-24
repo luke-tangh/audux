@@ -4,7 +4,7 @@ from sqlalchemy import and_, case, func, or_
 from sqlmodel import Session, select
 
 from .audio_query import has_current_transcript
-from ..models import AudioItem, AudioTag, LibraryRoot, PlaybackEvent, Tag
+from ..models import AudioItem, AudioTag, LibraryRoot, PlaybackEvent, Tag, audio_title
 
 
 def _nonempty(*columns):
@@ -191,6 +191,9 @@ def ingest_timeline(session: Session) -> list[dict]:
 
 
 def listening_statistics(session: Session, period_start: str) -> dict:
+    current_media = (AudioItem.id == PlaybackEvent.audio_id) & (
+        AudioItem.media_version == PlaybackEvent.media_version
+    )
     period_events = PlaybackEvent.started_at >= period_start
     summary = session.exec(
         select(
@@ -199,7 +202,7 @@ def listening_statistics(session: Session, period_start: str) -> dict:
             func.coalesce(func.sum(case((PlaybackEvent.completed == True, 1), else_=0)), 0),
             func.count(func.distinct(PlaybackEvent.audio_id)),
             func.count(func.distinct(func.substr(PlaybackEvent.started_at, 1, 10))),
-        ).where(period_events)
+        ).select_from(PlaybackEvent).join(AudioItem, current_media).where(period_events)
     ).one()
     title = func.coalesce(
         _nonempty(AudioItem.title_user, AudioItem.title_original),
@@ -215,7 +218,7 @@ def listening_statistics(session: Session, period_start: str) -> dict:
             func.coalesce(func.sum(PlaybackEvent.listened_seconds), 0),
         )
         .select_from(PlaybackEvent)
-        .join(AudioItem, AudioItem.id == PlaybackEvent.audio_id)
+        .join(AudioItem, current_media)
         .where(period_events)
         .group_by(AudioItem.id, title, author)
         .order_by(
@@ -226,7 +229,7 @@ def listening_statistics(session: Session, period_start: str) -> dict:
     ).all()
     recent_rows = session.exec(
         select(PlaybackEvent, AudioItem)
-        .join(AudioItem, AudioItem.id == PlaybackEvent.audio_id)
+        .join(AudioItem, current_media)
         .where(period_events)
         .order_by(PlaybackEvent.started_at.desc())
         .limit(8)
@@ -239,6 +242,7 @@ def listening_statistics(session: Session, period_start: str) -> dict:
             func.coalesce(func.sum(PlaybackEvent.listened_seconds), 0),
             func.coalesce(func.sum(case((PlaybackEvent.completed == True, 1), else_=0)), 0),
         )
+        .select_from(PlaybackEvent).join(AudioItem, current_media)
         .where(period_events)
         .group_by(day_key)
         .order_by(day_key)
@@ -263,7 +267,7 @@ def listening_statistics(session: Session, period_start: str) -> dict:
             {
                 "event_id": int(event.id),
                 "audio_id": int(audio.id),
-                "title": audio.title_user or audio.title_original or audio.file_name,
+                "title": audio_title(audio),
                 "author": audio.author_user or audio.author_original or "",
                 "started_at": event.started_at,
                 "listened_seconds": event.listened_seconds,

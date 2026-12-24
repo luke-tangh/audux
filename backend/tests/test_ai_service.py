@@ -2,14 +2,25 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, create_engine
+
+from app.models import Setting
 
 from app.services import ai_service
 from app.services.errors import ServiceError
 
 
+@pytest.fixture
+def settings_session():
+    engine = create_engine("sqlite://")
+    Setting.__table__.create(engine)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
 def test_discovers_llm_models_with_unsaved_endpoint_config(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, settings_session,
 ):
     captured: dict = {}
 
@@ -21,7 +32,7 @@ def test_discovers_llm_models_with_unsaved_endpoint_config(
 
     result = asyncio.run(
         ai_service.discover_llm_models(
-            Session(),
+            settings_session,
             SimpleNamespace(
                 endpoint=" http://127.0.0.1:1234/v1 ",
                 api_key="secret",
@@ -39,7 +50,7 @@ def test_discovers_llm_models_with_unsaved_endpoint_config(
     }
 
 
-def test_model_discovery_wraps_endpoint_errors(monkeypatch: pytest.MonkeyPatch):
+def test_model_discovery_wraps_endpoint_errors(monkeypatch: pytest.MonkeyPatch, settings_session):
     async def fail(**kwargs):
         raise RuntimeError("service unavailable")
 
@@ -48,7 +59,7 @@ def test_model_discovery_wraps_endpoint_errors(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(ServiceError) as captured:
         asyncio.run(
             ai_service.discover_llm_models(
-                Session(),
+                settings_session,
                 SimpleNamespace(
                     endpoint="http://localhost:11434/v1",
                     api_key=None,

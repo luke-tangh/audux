@@ -23,8 +23,18 @@ import type {
   Tag,
   TagMergeResult
 } from "../types";
-import type { PlaylistItemMove } from "./generated";
+import { operationClient } from "./operations";
+import type { PlaylistItemMove, SavedViewMove, SuggestionAcceptance } from "./generated";
 import type { ApiContext } from "./context";
+
+type CoverTarget = Pick<AudioItem, "id" | "media_version" | "cover_revision">;
+
+function coverPath(audio: CoverTarget) {
+  const query = new URLSearchParams({
+    media_version: audio.media_version, expected_cover_revision: audio.cover_revision
+  });
+  return `/audio-items/${audio.id}/cover?${query}`;
+}
 
 function audioListQueryString(params?: AudioListQuery): string {
   const query = new URLSearchParams();
@@ -59,19 +69,18 @@ function audioListQueryString(params?: AudioListQuery): string {
 
 export function createLibraryApi(context: ApiContext) {
   const { request, appendAccessToken, appendQuery, getApiBase } = context;
+  const call = operationClient(request);
 
   return {
     health: () => request<{ status: string }>("/health"),
     listLibraryRoots: () => request<LibraryRoot[]>("/library-roots"),
-    createLibraryRoot: (path: string) => request<LibraryRoot>("/library-roots", {
-      method: "POST",
-      body: JSON.stringify({ path })
-    }),
     importLibraryRoot: (path: string) => request<LibraryImportResult>("/library-roots/import", {
       method: "POST",
       body: JSON.stringify({ path })
     }),
     listActivities: (limit = 40) => request<ActivityFeed>(`/activities?limit=${limit}`),
+    mapArchiveRoot: (id: number, targetId: number) =>
+      call("POST /library-roots/{root_id}/map/{target_id}", { path: { root_id: id, target_id: targetId } }),
     updateLibraryRoot: (id: number, payload: { is_enabled?: boolean }) =>
       request<LibraryRoot>(`/library-roots/${id}`, {
         method: "PATCH",
@@ -95,9 +104,15 @@ export function createLibraryApi(context: ApiContext) {
     cancelScanTask: (id: number) => request<ScanTask>(`/scan-tasks/${id}/cancel`, {
       method: "POST"
     }),
-    getLibraryHealth: () => request<LibraryHealthSummary>("/library-health"),
-    listLibraryHealthTasks: (limit = 20) =>
-      request<LibraryHealthTask[]>(`/library-health/tasks?limit=${limit}`),
+    getLibraryHealth: (afterId = 0, duplicateOffset = 0, snapshot?: string) => {
+      const query = new URLSearchParams();
+      if (afterId) query.set("after_id", String(afterId));
+      if (duplicateOffset) query.set("duplicate_offset", String(duplicateOffset));
+      if (snapshot) query.set("missing_snapshot", snapshot);
+      return request<LibraryHealthSummary>(`/library-health${query.size ? "?" + query : ""}`);
+    },
+    listLibraryHealthTasks: (limit = 20, detail: "panel" | "status" = "panel") =>
+      request<LibraryHealthTask[]>(`/library-health/tasks?limit=${limit}&detail=${detail}`),
     startLibraryHealthCheck: () =>
       request<LibraryHealthTask>("/library-health/checks", { method: "POST" }),
     confirmDuplicateHashes: (audioIds: number[]) =>
@@ -109,8 +124,8 @@ export function createLibraryApi(context: ApiContext) {
       request<LibraryHealthTask>(`/library-health/tasks/${id}/cancel`, { method: "POST" }),
     retryLibraryHealthTask: (id: number) =>
       request<LibraryHealthTask>(`/library-health/tasks/${id}/retry`, { method: "POST" }),
-    findRelinkCandidates: (audioId: number) =>
-      request<SafeRelinkCandidates>(`/library-health/audio/${audioId}/relink-candidates`),
+    findRelinkCandidates: (audioId: number, offset = 0) =>
+      request<SafeRelinkCandidates>(`/library-health/audio/${audioId}/relink-candidates?offset=${offset}`),
     previewSafeRelink: (audioId: number, candidatePath: string) =>
       request<SafeRelinkPreview>(`/library-health/audio/${audioId}/relink-preview`, {
         method: "POST",
@@ -137,46 +152,46 @@ export function createLibraryApi(context: ApiContext) {
       }),
     getAiSuggestions: (id: number) =>
       request<AISuggestions>(`/audio-items/${id}/ai-suggestions`),
-    updateAudio: (id: number, payload: Partial<AudioItem>) =>
+    acceptSuggestion: (id: number, body: SuggestionAcceptance) =>
+      call("POST /audio-items/{audio_id}/ai-suggestions/accept", { path: { audio_id: id }, body }),
+    updateAudio: (id: number, payload: import("./generated").AudioPatch) =>
       request<AudioItem>(`/audio-items/${id}`, {
         method: "PATCH",
         body: JSON.stringify(payload)
       }),
-    deleteAudio: (id: number) =>
-      request<{ ok: boolean }>(`/audio-items/${id}`, {
-        method: "DELETE"
+    previewAudioDeletion: (id: number) =>
+      call("GET /audio-items/{audio_id}/deletion-preview", { path: { audio_id: id } }),
+    deleteAudio: (id: number, mediaVersion: string, expected_revision: string) =>
+      call("DELETE /audio-items/{audio_id}", {
+        path: { audio_id: id }, body: { media_version: mediaVersion, expected_revision }
       }),
-    relocateAudio: (id: number, filePath: string) =>
-      request<AudioItem>(`/audio-items/${id}/relocate`, {
+    relocateAudio: (audio: Pick<AudioItem, "id" | "media_version" | "file_path">, filePath: string) =>
+      request<AudioItem>(`/audio-items/${audio.id}/relocate`, {
         method: "POST",
-        body: JSON.stringify({ file_path: filePath })
+        body: JSON.stringify({ file_path: filePath, media_version: audio.media_version, expected_file_path: audio.file_path })
       }),
-    uploadCover: (id: number, file: File) => {
+    uploadCover: (audio: CoverTarget, file: File) => {
       const body = new FormData();
       body.append("file", file);
-      return request<AudioItem>(`/audio-items/${id}/cover`, { method: "POST", body });
+      return request<AudioItem>(coverPath(audio), { method: "POST", body });
     },
-    deleteCover: (id: number) => request<AudioItem>(`/audio-items/${id}/cover`, {
+    deleteCover: (audio: CoverTarget) => request<AudioItem>(coverPath(audio), {
       method: "DELETE"
     }),
     coverUrl: (id: number, version?: string | number) => appendAccessToken(
       appendQuery(`${getApiBase()}/audio-items/${id}/cover`, { v: version })
     ),
-    audioFileUrl: (id: number) =>
-      appendAccessToken(`${getApiBase()}/audio-items/${id}/file`),
-    updatePlaybackPosition: (id: number, last_position_seconds: number) =>
+    audioFileUrl: (id: number, mediaVersion: string) =>
+      appendAccessToken(appendQuery(`${getApiBase()}/audio-items/${id}/file`, { media_version: mediaVersion })),
+    updatePlaybackPosition: (id: number, last_position_seconds: number, media_version: string) =>
       request<{ ok: boolean }>(`/audio-items/${id}/playback-position`, {
         method: "POST",
-        body: JSON.stringify({ last_position_seconds })
+        body: JSON.stringify({ last_position_seconds, media_version })
       }),
-    incrementPlayCount: (id: number) => request<{ ok: boolean }>(
-      `/audio-items/${id}/play-count`,
-      { method: "POST" }
-    ),
-    startPlaybackEvent: (id: number, startPositionSeconds: number) =>
+    startPlaybackEvent: (id: number, startPositionSeconds: number, media_version: string) =>
       request<PlaybackEvent>(`/audio-items/${id}/playback-events`, {
         method: "POST",
-        body: JSON.stringify({ start_position_seconds: startPositionSeconds })
+        body: JSON.stringify({ start_position_seconds: startPositionSeconds, media_version })
       }),
     updatePlaybackEvent: (
       eventId: number,
@@ -199,25 +214,25 @@ export function createLibraryApi(context: ApiContext) {
       method: "PATCH",
       body: JSON.stringify(payload)
     }),
-    deleteTag: (tagId: number, force = false) => request<{
-      ok: boolean;
-      affected_audio_items: number;
-    }>(`/tags/${tagId}?force=${String(force)}`, { method: "DELETE" }),
-    mergeTag: (sourceTagId: number, targetTagId: number) =>
-      request<TagMergeResult>(`/tags/${sourceTagId}/merge`, {
+    previewTagDeletion: (tag_id: number) =>
+      call("GET /tags/{tag_id}/deletion-preview", { path: { tag_id } }),
+    deleteTag: (tag_id: number, expected_revision: string, force = false) =>
+      call("DELETE /tags/{tag_id}", { path: { tag_id }, query: { force }, body: { expected_revision } }),
+    mergeTag: (source: Tag, target: Tag) =>
+      request<TagMergeResult>(`/tags/${source.id}/merge`, {
         method: "POST",
-        body: JSON.stringify({ target_tag_id: targetTagId })
+        body: JSON.stringify({ target_tag_id: target.id, expected_source_name: source.name, expected_target_name: target.name })
       }),
     addTags: (
-      audioId: number,
+      audio: Pick<AudioItem, "id" | "media_version">,
       tags: string[],
-      source: "user" | "ai" | "system" = "user"
-    ) => request<Tag[]>(`/audio-items/${audioId}/tags`, {
+      source: "user" = "user"
+    ) => request<Tag[]>(`/audio-items/${audio.id}/tags`, {
       method: "POST",
-      body: JSON.stringify({ tags, source })
+      body: JSON.stringify({ tags, source, media_version: audio.media_version })
     }),
-    removeTag: (audioId: number, tagId: number) =>
-      request<{ ok: boolean }>(`/audio-items/${audioId}/tags/${tagId}`, {
+    removeTag: (audio: Pick<AudioItem, "id" | "media_version">, tagId: number) =>
+      request<{ ok: boolean }>(`/audio-items/${audio.id}/tags/${tagId}?media_version=${encodeURIComponent(audio.media_version)}`, {
         method: "DELETE"
       }),
 
@@ -228,7 +243,8 @@ export function createLibraryApi(context: ApiContext) {
         method: "POST",
         body: JSON.stringify({ name, query })
       }),
-    updateSavedView: (viewId: number, payload: { name?: string; query?: SavedViewQuery }) =>
+    updateSavedView: (viewId: number, payload: { name: string; expected_name: string } |
+      { query: SavedViewQuery; expected_query_revision: string }) =>
       request<SavedView>(`/saved-views/${viewId}`, {
         method: "PATCH",
         body: JSON.stringify(payload)
@@ -238,14 +254,13 @@ export function createLibraryApi(context: ApiContext) {
         method: "POST",
         body: JSON.stringify({ name })
       }),
-    reorderSavedViews: (viewIds: number[]) => request<SavedView[]>("/saved-views/reorder", {
-      method: "PATCH",
-      body: JSON.stringify({ view_ids: viewIds })
-    }),
-    deleteSavedView: (viewId: number) => request<{ ok: boolean }>(
-      `/saved-views/${viewId}`,
-      { method: "DELETE" }
-    ),
+    moveSavedView: (viewId: number, move: SavedViewMove) =>
+      call("PATCH /saved-views/{view_id}/position", { path: { view_id: viewId }, body: move }),
+    deleteSavedView: (view: Pick<SavedView, "id" | "name" | "query_revision">) =>
+      call("DELETE /saved-views/{view_id}", {
+        path: { view_id: view.id },
+        body: { expected_name: view.name, expected_query_revision: view.query_revision }
+      }),
     getPlaylist: (id: number, params?: { include_disabled_roots?: boolean }) => {
       const query = new URLSearchParams();
       if (params?.include_disabled_roots !== undefined) {
@@ -274,14 +289,14 @@ export function createLibraryApi(context: ApiContext) {
         method: "PATCH",
         body: JSON.stringify({ name })
       }),
-    deletePlaylist: (playlistId: number) => request<{ ok: boolean; removed_items: number }>(
-      `/playlists/${playlistId}`,
-      { method: "DELETE" }
-    ),
-    addToPlaylist: (playlistId: number, audioId: number) =>
-      request(`/playlists/${playlistId}/items`, {
-        method: "POST",
-        body: JSON.stringify({ audio_id: audioId })
+    previewPlaylistDeletion: (id: number) =>
+      call("GET /playlists/{playlist_id}/deletion-preview", { path: { playlist_id: id } }),
+    deletePlaylist: (playlist_id: number, expected_revision: string) =>
+      call("DELETE /playlists/{playlist_id}", { path: { playlist_id }, body: { expected_revision } }),
+    addToPlaylist: (playlistId: number, audioId: number, mediaVersion: string) =>
+      call("POST /playlists/{playlist_id}/items", {
+        path: { playlist_id: playlistId },
+        body: { audio_id: audioId, media_version: mediaVersion }
       }),
     removePlaylistItem: (playlistId: number, playlistItemId: number) =>
       request<{ ok: boolean }>(`/playlists/${playlistId}/items/${playlistItemId}`, {
@@ -291,11 +306,6 @@ export function createLibraryApi(context: ApiContext) {
       request<{ ok: boolean }>(`/playlists/${playlistId}/items/${itemId}/position`, {
         method: "PATCH",
         body: JSON.stringify(move)
-      }),
-    reorderPlaylistItems: (playlistId: number, itemIds: number[]) =>
-      request<{ ok: boolean; count: number }>(`/playlists/${playlistId}/items/reorder`, {
-        method: "PATCH",
-        body: JSON.stringify({ item_ids: itemIds })
       }),
     playlistExportUrl: (playlistId: number, format: "json" | "m3u") =>
       appendAccessToken(

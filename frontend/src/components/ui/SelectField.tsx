@@ -442,7 +442,7 @@ export default function SelectField({
     window.requestAnimationFrame(() => {
       document
         .getElementById(`${listboxId}-option-${activeIndex}`)
-        ?.scrollIntoView({ block: "nearest" });
+        ?.scrollIntoView?.({ block: "nearest" });
     });
   }, [activeIndex, listboxId, open]);
 

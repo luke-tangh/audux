@@ -14,5 +14,5 @@ def target_triple() -> str:
     if system == "darwin":
         if arch == "aarch64":
             return "aarch64-apple-darwin"
-        raise RuntimeError("Audux v1 supports macOS on Apple Silicon only")
+        raise RuntimeError("Audux Lite supports macOS on Apple Silicon only")
     raise RuntimeError(f"Unsupported platform: {system} {machine}")

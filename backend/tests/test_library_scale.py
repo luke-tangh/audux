@@ -9,7 +9,7 @@ from app.models import AudioItem, Playlist, PlaylistItem
 from app.modules.retrieval.indexes import stage_index_refresh
 from app.providers import LLMCapabilities
 from app.schemas import (
-    AgentConversationCreate,
+    AgentScope,
     AgentRunCreate,
     OrganizationRunCreate,
     SavedViewQuery,
@@ -19,13 +19,24 @@ from app.services import (
     audio_service,
     organization_run_service,
     playlist_service,
+    retrieval_service,
 )
 from sqlalchemy import insert
 from sqlmodel import Session, select
-from tests.api_test_support import ApiIntegrationTest
+from tests.api_test_support import ApiIntegrationTest, confirmed_organization
+from tests.api_test_support import confirmed_conversation
 
 
 class TestLargeLibrary(ApiIntegrationTest):
+    @pytest.mark.parametrize("count", [1, 16, 17, 100])
+    def test_metadata_ranking_and_substrings_stay_in_scope(self, count):
+        selected = list(range(2, count + 2))
+        scope = AgentScope(kind="selection", audio_ids=selected)
+        with Session(self.engine) as session:
+            for term in ("syntheticmarker", "theticmar"):
+                hits = retrieval_service.search_segments(session, term, scope, limit=10)["items"]
+                assert [row["audio_id"] for row in hits] == selected[:10]
+
     @pytest.fixture(autouse=True)
     def library(self, api_test_context):
         with Session(self.engine) as session:
@@ -102,7 +113,7 @@ class TestLargeLibrary(ApiIntegrationTest):
 
     def test_batch_boundaries_and_status_projection(self):
         with Session(self.engine) as session:
-            run_id = organization_run_service.create_run(session, OrganizationRunCreate(), overview=True)[
+            run_id = organization_run_service.create_run(session, confirmed_organization(session, OrganizationRunCreate()), overview=True)[
                 "id"
             ]
             organization_tasks.claim_next_pending_run(session)
@@ -145,8 +156,8 @@ class TestLargeLibrary(ApiIntegrationTest):
         self.add_setting("llm.endpoint", "http://127.0.0.1:1/v1")
         self.add_setting("llm.model_name", "offline")
         with Session(self.engine) as session:
-            conversation = agent_service.create_conversation(session, AgentConversationCreate())
-            agent_service.create_run(session, conversation["id"], AgentRunCreate(content="syntheticmarker"))
+            conversation = agent_service.create_conversation(session, confirmed_conversation(session))
+            agent_service.create_run(session, conversation["id"], AgentRunCreate(expected_scope_revision=conversation["scope_revision"], content="syntheticmarker"))
             run_id = agent_tasks.claim_next_pending_agent_run(session).id
         status = self.client.get(f"/agent/runs/{run_id}/status", headers=self.auth_headers())
         assert set(status.json()) == {"id", "conversation_id", "status", "updated_at"}

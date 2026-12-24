@@ -1,8 +1,10 @@
 # Audux documentation
 
+> The only published version is `1.0.0`. The current release candidate is Audux Lite `2.0.0`.
+
 [Repository home](../../README.md) · English · [简体中文](../zh-CN/README.md)
 
-This documentation describes the Audux `2.0.0` release candidate, database schema v6, and portable archive format v1.
+This documentation covers the candidate, database schema v11 and portable archive format v5.
 The [v2 compatibility contract](reference/compatibility.md) defines the public stability boundary.
 
 Check [the published tag](https://github.com/luke-tangh/audux/releases) before downloading.

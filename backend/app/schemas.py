@@ -39,11 +39,49 @@ class AudioUpdate(BaseModel):
     is_favorite: Optional[bool] = None
 
 
-class PlaybackPositionUpdate(BaseModel):
+class MediaVersion(BaseModel):
+    media_version: str = Field(min_length=1, max_length=128)
+
+
+class UploadPreviewRequest(BaseModel, extra="forbid"):
+    audio_id: int | None = Field(default=None, gt=0)
+    media_version: str | None = Field(default=None, min_length=1, max_length=128)
+    task_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def one_target(self):
+        if self.task_id is not None:
+            if self.audio_id is not None or self.media_version is not None:
+                raise ValueError("A retry targets only the original task")
+        elif self.audio_id is None or self.media_version is None:
+            raise ValueError("Select a recording and its media version")
+        return self
+
+
+class AudioExpected(AudioUpdate):
+    # Previously published model output can exceed the limit for new writes.
+    language: Optional[str] = Field(default=None, max_length=MAX_STRUCTURED_METADATA_BYTES)
+
+
+class AudioPatch(MediaVersion):
+    changes: AudioUpdate
+    expected: AudioExpected
+
+    @model_validator(mode="after")
+    def matching_fields(self):
+        keys = self.changes.model_fields_set
+        if not keys or keys != self.expected.model_fields_set:
+            raise ValueError("Each changed field needs its original value")
+        if "is_favorite" in keys and self.changes.is_favorite is None:
+            raise ValueError("Favorite must be boolean")
+        return self
+
+
+class PlaybackPositionUpdate(MediaVersion):
     last_position_seconds: float = Field(ge=0, allow_inf_nan=False)
 
 
-class PlaybackEventCreate(BaseModel):
+class PlaybackEventCreate(MediaVersion):
     start_position_seconds: float = Field(default=0, ge=0, allow_inf_nan=False)
 
 
@@ -59,12 +97,13 @@ class PlaybackQueueResolveRequest(BaseModel):
     audio_ids: List[int] = Field(min_length=1, max_length=500)
 
 
-class RelocateAudioRequest(BaseModel):
+class RelocateAudioRequest(MediaVersion):
+    expected_file_path: str = Field(min_length=1, max_length=4096)
     file_path: str = Field(min_length=1, max_length=4096)
 
 
 class DuplicateHashConfirmRequest(BaseModel):
-    audio_ids: List[int] = Field(min_length=2, max_length=50)
+    audio_ids: list[Annotated[int, Field(gt=0, le=2**53 - 1)]] = Field(min_length=2)
 
 
 class SafeRelinkPreviewRequest(BaseModel):
@@ -73,20 +112,53 @@ class SafeRelinkPreviewRequest(BaseModel):
 
 class SafeRelinkCommitRequest(SafeRelinkPreviewRequest):
     expected_audio_updated_at: str = Field(min_length=1)
+    expected_candidate_revision: str = Field(min_length=64, max_length=64)
     expected_file_size: int = Field(ge=0)
-    expected_mtime_ns: int = Field(ge=0)
+    expected_mtime_ns: str = Field(pattern=r"^-?[0-9]{1,20}$")
 
 
-class TagsAddRequest(BaseModel):
+class TagsAddRequest(MediaVersion):
     tags: List[TagName] = Field(min_length=1, max_length=50)
-    source: str = Field(default="user", min_length=1, max_length=32)
+    source: Literal["user"] = "user"
+
+
+class SuggestionAcceptance(MediaVersion):
+    task_id: int = Field(gt=0)
+    attempt: int = Field(ge=0)
+    kind: Literal["description", "tags"]
+    expected_description: str | None = Field(default=None, max_length=20_000)
+    tags: list[TagName] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def require_target(self):
+        if self.kind == "description":
+            if self.tags or self.expected_description is None:
+                raise ValueError("A description needs its previous value")
+        elif not self.tags or self.expected_description is not None:
+            raise ValueError("Select at least one suggested tag")
+        return self
 
 
 class TagUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
 
 
+class DeleteRequest(BaseModel):
+    expected_revision: str = Field(min_length=64, max_length=64)
+
+
+class AudioDeleteRequest(DeleteRequest, MediaVersion):
+    pass
+
+
+class SavedViewDelete(BaseModel):
+    expected_name: str = Field(min_length=1, max_length=80)
+    expected_query_revision: str = Field(min_length=64, max_length=64)
+
+
 class TagMergeRequest(BaseModel):
+    expected_source_name: str = Field(min_length=1)
+    expected_target_name: str = Field(min_length=1)
     target_tag_id: int
 
 
@@ -99,7 +171,7 @@ class PlaylistUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
-class PlaylistItemAdd(BaseModel):
+class PlaylistItemAdd(MediaVersion):
     audio_id: int
 
 
@@ -126,7 +198,16 @@ class TranscriptSegmentCreate(BaseModel):
     text: str = Field(max_length=MAX_TRANSCRIPT_SEGMENT_CHARACTERS)
 
 
-class TranscriptCreate(BaseModel):
+class TranscriptTarget(MediaVersion):
+    # Null is an assertion that no current revision exists.
+    expected_revision_id: int | None = Field(gt=0)
+
+
+class TranscriptDeleteRequest(DeleteRequest, TranscriptTarget):
+    pass
+
+
+class TranscriptCreate(TranscriptTarget):
     language: Optional[str] = Field(default=None, max_length=64)
     full_text: str = Field(max_length=MAX_TRANSCRIPT_CHARACTERS)
     model_name: Optional[str] = Field(default=None, max_length=256)
@@ -194,7 +275,12 @@ class TranscriptChapterCreate(BaseModel):
     end_seconds: float = Field(gt=0, allow_inf_nan=False)
 
 
-class TranscriptChapterUpdate(BaseModel):
+class TranscriptEntryVersion(BaseModel):
+    expected_revision_id: int = Field(gt=0)
+    expected_updated_at: str = Field(min_length=1, max_length=64)
+
+
+class TranscriptChapterUpdate(TranscriptEntryVersion):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     start_seconds: Optional[float] = Field(
         default=None,
@@ -209,11 +295,12 @@ class TranscriptChapterUpdate(BaseModel):
 
 
 class TranscriptChapterMerge(BaseModel):
-    chapter_ids: List[int] = Field(min_length=2, max_length=100)
+    expected_revision_id: int = Field(gt=0)
+    chapter_versions: dict[int, str] = Field(min_length=2, max_length=100)
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
 
 
-class TranscriptIssueUpdate(BaseModel):
+class TranscriptIssueUpdate(TranscriptEntryVersion):
     status: Literal["open", "resolved", "dismissed"]
     closed_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -224,6 +311,9 @@ class SettingUpdate(BaseModel):
 
 
 class SettingsSectionUpdate(BaseModel):
+    expected_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    credential: Literal["keep", "replace", "clear"] = "keep"
+    approved_endpoint: str | None = None
     values: dict[str, str] = Field(min_length=1, max_length=32)
 
     @field_validator("values")
@@ -279,6 +369,8 @@ class SavedViewCreate(BaseModel):
 
 
 class SavedViewUpdate(BaseModel):
+    expected_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    expected_query_revision: Optional[str] = Field(default=None, min_length=64, max_length=64)
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     query: Optional[SavedViewQuery] = None
 
@@ -286,6 +378,10 @@ class SavedViewUpdate(BaseModel):
     def require_change(self):
         if self.name is None and self.query is None:
             raise ValueError("name or query is required")
+        if (self.name is None) != (self.expected_name is None):
+            raise ValueError("name and expected_name must be provided together")
+        if (self.query is None) != (self.expected_query_revision is None):
+            raise ValueError("query and expected_query_revision must be provided together")
         return self
 
 
@@ -293,8 +389,9 @@ class SavedViewCopy(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=80)
 
 
-class SavedViewsReorder(BaseModel):
-    view_ids: List[int] = Field(max_length=200)
+class SavedViewMove(BaseModel):
+    direction: Literal["up", "down"]
+    expected_neighbor_id: int = Field(gt=0)
 
 
 class SmartPlaylistCreate(BaseModel):
@@ -321,6 +418,33 @@ class LLMModelDiscoveryConfig(BaseModel):
     endpoint: str = Field(min_length=1, max_length=2048)
     api_key: Optional[str] = Field(default=None, max_length=8192)
     timeout: int = Field(default=60, ge=1, le=3600)
+
+
+class BatchFilter(BaseModel, extra="forbid"):
+    q: str | None = None
+    tag: str | None = None
+    tag_ids: list[int] | None = None
+    excluded_tag_ids: list[int] | None = None
+    tag_mode: Literal["and", "or"] = "and"
+    library_root_id: int | None = None
+    has_transcript: bool | None = None
+    transcript_status: str | None = None
+    ai_status: str | None = None
+    favorite: bool | None = None
+    missing: bool | None = None
+    missing_description: bool | None = None
+    include_disabled_roots: bool = False
+    sort: AudioSortMode = "default"
+
+
+class BatchPreviewRequest(BaseModel, extra="forbid"):
+    result_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    retry_batch_id: str | None = Field(default=None, min_length=1, max_length=64)
+    saved_view_id: int | None = Field(default=None, gt=0)
+    kind: Literal["analyze", "transcribe"]
+    playlist_id: int | None = Field(default=None, gt=0)
+    filters: BatchFilter = Field(default_factory=BatchFilter)
+    audio_ids: list[Annotated[int, Field(gt=0)]] | None = Field(default=None, min_length=1, max_length=50000)
 
 
 class BatchAudioRequest(BaseModel):
@@ -373,27 +497,38 @@ class SegmentSearchRequest(BaseModel):
 
 
 class AgentConversationCreate(BaseModel):
+    expected_scope_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     title: Optional[str] = Field(default=None, max_length=80)
     scope: AgentScope = Field(default_factory=AgentScope)
 
 
 class AgentConversationUpdate(BaseModel):
+    next_scope_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    expected_scope_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     title: Optional[str] = Field(default=None, min_length=1, max_length=80)
     scope: Optional[AgentScope] = None
 
     @model_validator(mode="after")
     def require_conversation_change(self):
+        if self.scope is not None and not (self.expected_scope_revision and self.next_scope_revision):
+            raise ValueError("Changing scope requires its revision")
         if self.title is None and self.scope is None:
             raise ValueError("title or scope is required")
         return self
 
 
 class AgentRunCreate(BaseModel):
+    confirm_scope_change: bool = Field(default=False, strict=True)
+    expected_scope_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     content: str = Field(min_length=1, max_length=4000)
 
 
 class AgentOperationApproval(BaseModel):
     fingerprint: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+class RestoreConfirmation(BaseModel):
+    expected_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ArchiveImportExecute(BaseModel):
@@ -415,8 +550,13 @@ class OrganizationRunCreate(BaseModel):
     options: OrganizationRunOptions = Field(default_factory=OrganizationRunOptions)
 
 
+class ConfirmedOrganizationRun(OrganizationRunCreate):
+    preview_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class OrganizationProposalDecision(BaseModel):
-    decision: Literal["accepted", "rejected", "skipped"]
+    expected_review_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    decision: Literal["accepted", "rejected", "skipped", "pending"]
     edited_value: Optional[Any] = None
     note: Optional[str] = Field(default=None, max_length=500)
 
@@ -430,9 +570,17 @@ class OrganizationProposalDecision(BaseModel):
         return value
 
 
+ProposalKind = Literal["correction", "tag", "description", "chapter"]
+
+
+def _all_proposal_kinds() -> list[ProposalKind]:
+    return ["correction", "tag", "description", "chapter"]
+
+
 class OrganizationRunApply(BaseModel):
-    categories: List[Literal["correction", "tag", "description", "chapter"]] = Field(
-        default_factory=lambda: ["correction", "tag", "description", "chapter"],
+    expected_review_revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    categories: list[ProposalKind] = Field(
+        default_factory=_all_proposal_kinds,
         min_length=1,
     )
 
@@ -447,6 +595,7 @@ BatchOrganizationAction = Literal[
 
 
 class BatchOrganizationRequest(BaseModel):
+    media_versions: dict[int, str] = Field(min_length=1, max_length=500)
     audio_ids: List[int] = Field(min_length=1, max_length=500)
     action: BatchOrganizationAction
     tag_names: List[TagName] = Field(default_factory=list, max_length=50)
@@ -469,8 +618,3 @@ class BatchOrganizationRequest(BaseModel):
             raise ValueError("is_favorite is required for set_favorite")
 
         return self
-
-
-class ApiResponse(BaseModel):
-    data: Any = None
-    error: Optional[dict] = None

@@ -7,13 +7,16 @@ from sqlmodel import Session
 from ..db import get_session
 from ..response_schemas import (
     AgentConversationResponse,
+    AgentConversationSummary,
+    AgentScopePreview,
     AgentOperationPlanResponse,
     AgentRunResponse,
     AgentRunStatusResponse,
     OkResponse,
+    DeletionPreview,
 )
-from ..schemas import AgentConversationCreate, AgentConversationUpdate, AgentOperationApproval, AgentRunCreate
-from ..services import agent_operation_service, agent_service
+from ..schemas import AgentConversationCreate, AgentConversationUpdate, AgentOperationApproval, AgentRunCreate, AgentScope, DeleteRequest
+from ..services import agent_operation_service, agent_service, deletion_preview
 
 
 router = APIRouter()
@@ -21,10 +24,15 @@ router = APIRouter()
 
 @router.get(
     "/agent/conversations",
-    response_model=list[AgentConversationResponse],
+    response_model=list[AgentConversationSummary],
 )
 def list_conversations(session: Session = Depends(get_session)):
     return agent_service.list_conversations(session)
+
+
+@router.post("/agent/scope-preview", response_model=AgentScopePreview)
+def preview_scope(payload: AgentScope, session: Session = Depends(get_session)):
+    return agent_service.preview_scope(session, payload)
 
 
 @router.post("/agent/conversations", response_model=AgentConversationResponse)
@@ -36,8 +44,8 @@ def create_conversation(payload: AgentConversationCreate, session: Session = Dep
     "/agent/conversations/{conversation_id}",
     response_model=AgentConversationResponse,
 )
-def get_conversation(conversation_id: int, session: Session = Depends(get_session)):
-    return agent_service.get_conversation(session, conversation_id)
+def get_conversation(conversation_id: int, before_message_id: int | None = None, session: Session = Depends(get_session)):
+    return agent_service.get_conversation(session, conversation_id, before_message_id)
 
 
 @router.patch(
@@ -48,12 +56,17 @@ def update_conversation(conversation_id: int, payload: AgentConversationUpdate, 
     return agent_service.update_conversation(session, conversation_id, payload)
 
 
+@router.get("/agent/conversations/{conversation_id}/deletion-preview", response_model=DeletionPreview)
+def preview_conversation_deletion(conversation_id: int, session: Session = Depends(get_session)):
+    return deletion_preview.conversation(session, conversation_id)
+
+
 @router.delete(
     "/agent/conversations/{conversation_id}",
     response_model=OkResponse,
 )
-def delete_conversation(conversation_id: int, session: Session = Depends(get_session)):
-    return agent_service.delete_conversation(session, conversation_id)
+def delete_conversation(conversation_id: int, payload: DeleteRequest, session: Session = Depends(get_session)):
+    return agent_service.delete_conversation(session, conversation_id, payload.expected_revision)
 
 
 @router.get(

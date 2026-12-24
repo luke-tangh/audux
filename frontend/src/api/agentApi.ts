@@ -8,7 +8,10 @@ import type {
   OrganizationRun,
   OrganizationRunOptions
 } from "../types";
-import type { AgentRunStatusResponse, OrganizationPreviewResponse, OrganizationProposalPage } from "./generated";
+import type {
+  DeletionPreview, DeleteRequest, OrganizationDeletionPreview, AgentScopePreview, AgentConversationSummary, AgentRunCreate, AgentRunStatusResponse, OrganizationPreviewResponse,
+  OrganizationFailurePage, OrganizationProposalDecision, OrganizationProposalPage
+} from "./generated";
 import type { ApiContext } from "./context";
 
 export function createAgentApi(context: ApiContext) {
@@ -16,32 +19,43 @@ export function createAgentApi(context: ApiContext) {
 
   return {
     listAgentConversations: () =>
-      request<AgentConversation[]>("/agent/conversations"),
+      request<AgentConversationSummary[]>("/agent/conversations"),
 
-    createAgentConversation: (payload: { title?: string; scope: AgentScope }) =>
+    previewAgentScope: (scope: AgentScope) =>
+      request<AgentScopePreview>("/agent/scope-preview", { method: "POST", body: JSON.stringify(scope) }),
+
+    createAgentConversation: (payload: { title?: string; scope: AgentScope; expected_scope_revision: string }) =>
       request<AgentConversation>("/agent/conversations", {
         method: "POST",
         body: JSON.stringify(payload)
       }),
 
-    getAgentConversation: (id: number) =>
-      request<AgentConversation>(`/agent/conversations/${id}`),
+    getAgentConversation: (id: number, before?: number) =>
+      request<AgentConversation>(`/agent/conversations/${id}${before ? `?before_message_id=${before}` : ""}`),
 
     updateAgentConversation: (
       id: number,
-      payload: { title?: string; scope?: AgentScope }
+      payload: { title: string } | { scope: AgentScope; expected_scope_revision: string; next_scope_revision: string }
     ) => request<AgentConversation>(`/agent/conversations/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload)
     }),
 
-    deleteAgentConversation: (id: number) =>
-      request<{ ok: boolean }>(`/agent/conversations/${id}`, { method: "DELETE" }),
+    previewAgentConversationDeletion: (id: number) =>
+      request<DeletionPreview>(`/agent/conversations/${id}/deletion-preview`),
 
-    createAgentRun: (conversationId: number, content: string) =>
+    deleteAgentConversation: (id: number, revision: string) =>
+      request<{ ok: boolean }>(`/agent/conversations/${id}`, {
+        method: "DELETE", body: JSON.stringify({ expected_revision: revision } satisfies DeleteRequest)
+      }),
+
+    createAgentRun: (conversationId: number, content: string, scopeRevision: string, confirmChange = false) =>
       request<AgentRun>(`/agent/conversations/${conversationId}/runs`, {
         method: "POST",
-        body: JSON.stringify({ content })
+        body: JSON.stringify({
+          content, expected_scope_revision: scopeRevision,
+          ...(confirmChange ? { confirm_scope_change: true } : {})
+        } satisfies AgentRunCreate)
       }),
 
     getAgentRun: (id: number) => request<AgentRun>(`/agent/runs/${id}`),
@@ -72,10 +86,14 @@ export function createAgentApi(context: ApiContext) {
       }),
 
     previewOrganizationRetry: (id: number) =>
-      request<OrganizationPreviewResponse>(`/organization-runs/${id}/retry-preview`),
+      request<OrganizationPreviewResponse>(`/organization-runs/${id}/retry-preview`, { method: "POST" }),
 
-    deleteOrganizationRun: (id: number) =>
-      request<{ ok: boolean }>(`/organization-runs/${id}?confirm=true`, { method: "DELETE" }),
+    previewOrganizationDeletion: (id: number) =>
+      request<OrganizationDeletionPreview>(`/organization-runs/${id}/deletion-preview`),
+    deleteOrganizationRun: (id: number, expected_revision: string) =>
+      request<{ ok: boolean }>(`/organization-runs/${id}?confirm=true`, {
+        method: "DELETE", body: JSON.stringify({ expected_revision } satisfies DeleteRequest)
+      }),
 
     createOrganizationRun: (scope: AgentScope, options: OrganizationRunOptions, preview_fingerprint: string) =>
       request<OrganizationRun>("/organization-runs?overview=true", {
@@ -89,31 +107,35 @@ export function createAgentApi(context: ApiContext) {
     getOrganizationRunStatus: (id: number) =>
       request<OrganizationRun>(`/organization-runs/${id}/status`),
 
+    listOrganizationFailures: (id: number, offset: number) =>
+      request<OrganizationFailurePage>(`/organization-runs/${id}/failures?limit=50&offset=${offset}`),
+
     listOrganizationProposals: (id: number, offset: number) =>
       request<Omit<OrganizationProposalPage, "items"> & { items: OrganizationProposal[] }>(
         `/organization-runs/${id}/proposals?limit=50&offset=${offset}`
       ),
 
-    cancelOrganizationRun: (id: number) =>
-      request<OrganizationRun>(`/organization-runs/${id}/cancel?overview=true`, { method: "POST" }),
+    cancelOrganizationRun: (id: number, attempt: number) =>
+      request<OrganizationRun>(`/organization-runs/${id}/cancel?overview=true&expected_attempt=${attempt}`, { method: "POST" }),
 
     retryOrganizationRun: (id: number, fingerprint: string) =>
       request<OrganizationRun>(`/organization-runs/${id}/retry?overview=true&fingerprint=${fingerprint}`, { method: "POST" }),
 
     decideOrganizationProposal: (
       id: number,
-      decision: "accepted" | "rejected" | "skipped",
+      decision: OrganizationProposalDecision["decision"],
+      revision: string,
       editedValue?: unknown,
       note?: string
     ) => request<OrganizationProposal>(`/organization-proposals/${id}`, {
       method: "PATCH",
-      body: JSON.stringify({ decision, edited_value: editedValue, note })
+      body: JSON.stringify({ decision, expected_review_revision: revision, edited_value: editedValue, note })
     }),
 
-    applyOrganizationRun: (id: number, categories: OrganizationProposalKind[]) =>
+    applyOrganizationRun: (id: number, categories: OrganizationProposalKind[], revision: string) =>
       request<OrganizationRun>(`/organization-runs/${id}/apply?overview=true`, {
         method: "POST",
-        body: JSON.stringify({ categories })
+        body: JSON.stringify({ categories, expected_review_revision: revision })
       }),
 
     agentConversationExportUrl: (id: number) =>

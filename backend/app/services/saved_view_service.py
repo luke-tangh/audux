@@ -1,16 +1,20 @@
+import hashlib
 import json
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from ..db import id_values, reserve_writer
+from ..modules.library.portable import is_archive_root
 from ..models import LibraryRoot, SavedView, Tag, now_iso
-from ..schemas import SavedViewQuery
+from ..schemas import SavedViewMove, SavedViewQuery
 from .errors import ServiceError
 
 
-def _normalize_name(name: str) -> str:
+def normalize_view_name(name: str) -> str:
     normalized = " ".join(name.split())
     if not normalized:
         raise ServiceError(
@@ -89,7 +93,26 @@ def decode_saved_view_query(
     return query, None
 
 
-def resolve_saved_view_query(session: Session, query: SavedViewQuery) -> dict:
+@dataclass
+class QueryReferences:
+    tags: dict[int, str]
+    roots: dict[int, str]
+
+    @classmethod
+    def load(cls, session: Session, queries: list[SavedViewQuery]) -> "QueryReferences":
+        tags = {tid for q in queries for tid in [q.tag_id, *q.tag_ids, *q.excluded_tag_ids] if tid is not None}
+        roots = {q.library_root_id for q in queries if q.library_root_id is not None}
+        return cls(
+            dict(session.exec(select(Tag.id, Tag.name).where(Tag.id.in_(id_values(tags)))).all()) if tags else {},
+            dict(session.exec(select(LibraryRoot.id, LibraryRoot.path).where(
+                LibraryRoot.id.in_(id_values(roots))
+            )).all()) if roots else {},
+        )
+
+
+def resolve_saved_view_query(session: Session, query: SavedViewQuery, *,
+                             lookup: QueryReferences | None = None) -> dict:
+    lookup = lookup or QueryReferences.load(session, [query])
 
     tag_name: str | None = None
     tag_names: list[str] = []
@@ -101,22 +124,22 @@ def resolve_saved_view_query(session: Session, query: SavedViewQuery) -> dict:
         *([query.tag_id] if query.tag_id is not None else []),
     ]))
     for tag_id in included_ids:
-        tag = session.get(Tag, tag_id)
-        if tag:
-            tag_names.append(tag.name)
+        tag = lookup.tags.get(tag_id)
+        if tag is not None:
+            tag_names.append(tag)
         elif "tag" not in invalid_references:
             invalid_references.append("tag")
     tag_name = tag_names[0] if len(tag_names) == 1 else None
     for tag_id in dict.fromkeys(query.excluded_tag_ids):
-        tag = session.get(Tag, tag_id)
-        if tag:
-            excluded_tag_names.append(tag.name)
+        tag = lookup.tags.get(tag_id)
+        if tag is not None:
+            excluded_tag_names.append(tag)
         elif "tag" not in invalid_references:
             invalid_references.append("tag")
     if query.library_root_id is not None:
-        root = session.get(LibraryRoot, query.library_root_id)
-        if root:
-            library_root_path = root.path
+        root = lookup.roots.get(query.library_root_id)
+        if root and not is_archive_root(root):
+            library_root_path = root
         else:
             invalid_references.append("library_root")
 
@@ -129,8 +152,21 @@ def resolve_saved_view_query(session: Session, query: SavedViewQuery) -> dict:
     }
 
 
-def audio_query_kwargs(session: Session, query: SavedViewQuery) -> dict:
-    references = resolve_saved_view_query(session, query)
+def require_executable_view(session: Session, view_id: int) -> None:
+    """A displayed view can have temporary filter edits, but its references must still exist."""
+    view = _get_view(session, view_id)
+    query, error = decode_saved_view_query(view.query_json, view.schema_version)
+    if error or not query or resolve_saved_view_query(session, query)["invalid_references"]:
+        raise ServiceError(409, "Repair missing query references before continuing", "scope.invalid_references")
+
+
+def audio_query_kwargs(session: Session, query: SavedViewQuery, *, for_execution: bool = False,
+                       lookup: QueryReferences | None = None) -> dict:
+    lookup = lookup or QueryReferences.load(session, [query])
+    references = resolve_saved_view_query(session, query, lookup=lookup)
+    if for_execution and references["invalid_references"]:
+        raise ServiceError(409, "Repair missing query references before continuing",
+                           "scope.invalid_references", {"references": references["invalid_references"]})
     transcript_filter = query.transcript_filter
     missing_filter = query.missing_filter
     return {
@@ -142,12 +178,12 @@ def audio_query_kwargs(session: Session, query: SavedViewQuery) -> dict:
                 *query.tag_ids,
                 *([query.tag_id] if query.tag_id is not None else []),
             ])
-            if session.get(Tag, tag_id) is not None
+            if tag_id in lookup.tags
         ],
         "excluded_tag_ids": [
             tag_id
             for tag_id in dict.fromkeys(query.excluded_tag_ids)
-            if session.get(Tag, tag_id) is not None
+            if tag_id in lookup.tags
         ],
         "tag_mode": query.tag_mode,
         "library_root_id": (
@@ -188,10 +224,16 @@ def serialize_saved_view_definition(
     session: Session,
     query_json: str | None,
     schema_version: int | None,
+    *, lookup: QueryReferences | None = None,
 ) -> dict:
-    query, definition_error = decode_saved_view_query(query_json, schema_version)
+    query, error = decode_saved_view_query(query_json, schema_version)
+    return _definition(session, query, error, lookup)
+
+
+def _definition(session: Session, query: SavedViewQuery | None, definition_error: str | None,
+                lookup: QueryReferences | None) -> dict:
     references = (
-        resolve_saved_view_query(session, query)
+        resolve_saved_view_query(session, query, lookup=lookup)
         if query
         else {
             "tag_name": None,
@@ -208,9 +250,17 @@ def serialize_saved_view_definition(
     }
 
 
+def _query_revision(row: SavedView) -> str:
+    return hashlib.sha256(f"{row.schema_version}:{row.query_json}".encode()).hexdigest()
+
+
+def _view_fields(row: SavedView) -> dict:
+    return {**row.model_dump(exclude={"query_json"}), "query_revision": _query_revision(row)}
+
+
 def _serialize_view(session: Session, row: SavedView) -> dict:
     return {
-        **row.model_dump(exclude={"query_json"}),
+        **_view_fields(row),
         **serialize_saved_view_definition(session, row.query_json, row.schema_version),
     }
 
@@ -219,7 +269,12 @@ def list_saved_views(session: Session) -> list[dict]:
     rows = session.exec(
         select(SavedView).order_by(SavedView.sort_order, SavedView.id)
     ).all()
-    return [_serialize_view(session, row) for row in rows]
+    definitions = [decode_saved_view_query(row.query_json, row.schema_version) for row in rows]
+    lookup = QueryReferences.load(session, [query for query, _ in definitions if query])
+    return [
+        {**_view_fields(row), **_definition(session, query, error, lookup)}
+        for row, (query, error) in zip(rows, definitions, strict=True)
+    ]
 
 
 def create_saved_view(
@@ -227,7 +282,8 @@ def create_saved_view(
     name: str,
     query: SavedViewQuery,
 ) -> dict:
-    normalized_name = _normalize_name(name)
+    normalized_name = normalize_view_name(name)
+    reserve_writer(session)
     _ensure_name_available(session, normalized_name)
     max_order = session.exec(select(func.max(SavedView.sort_order))).one()
     row = SavedView(
@@ -248,10 +304,17 @@ def update_saved_view(
     *,
     name: str | None = None,
     query: SavedViewQuery | None = None,
+    expected_name: str | None = None,
+    expected_query_revision: str | None = None,
 ) -> dict:
+    reserve_writer(session)
     row = _get_view(session, view_id)
+    if query is not None and expected_query_revision != _query_revision(row):
+        raise ServiceError(409, "Saved filters changed. Reload or save a new view.", "saved_view.query_changed")
+    if name is not None and expected_name != row.name:
+        raise ServiceError(409, "Saved view renamed. Reload and try again.", "saved_view.name_changed")
     if name is not None:
-        normalized_name = _normalize_name(name)
+        normalized_name = normalize_view_name(name)
         _ensure_name_available(session, normalized_name, excluding_id=view_id)
         row.name = normalized_name
     if query is not None:
@@ -283,9 +346,10 @@ def copy_saved_view(
     view_id: int,
     name: str | None = None,
 ) -> dict:
+    reserve_writer(session)
     source = _get_view(session, view_id)
     normalized_name = (
-        _normalize_name(name)
+        normalize_view_name(name)
         if name is not None
         else _default_copy_name(session, source.name)
     )
@@ -303,33 +367,37 @@ def copy_saved_view(
     return _serialize_view(session, row)
 
 
-def reorder_saved_views(session: Session, view_ids: list[int]) -> list[dict]:
-    if len(view_ids) != len(set(view_ids)):
-        raise ServiceError(
-            400,
-            "Duplicate saved view ids",
-            "saved_view.duplicate_ids",
-        )
-    rows = session.exec(select(SavedView)).all()
-    rows_by_id = {row.id: row for row in rows}
-    if set(view_ids) != set(rows_by_id):
-        raise ServiceError(
-            400,
-            "view_ids must exactly match current saved views",
-            "saved_view.items_mismatch",
-        )
-    timestamp = now_iso()
-    for sort_order, view_id in enumerate(view_ids):
-        row = rows_by_id[view_id]
-        row.sort_order = sort_order
-        row.updated_at = timestamp
-        session.add(row)
-    session.commit()
-    return list_saved_views(session)
-
-
-def delete_saved_view(session: Session, view_id: int) -> dict:
+def move_saved_view(session: Session, view_id: int, move: SavedViewMove) -> dict:
+    """Move one step only if the neighbor shown to the user is still adjacent."""
+    reserve_writer(session)
     row = _get_view(session, view_id)
+    order = SavedView.sort_order
+    # Imported views can share a position. Restore the list's deterministic tie break.
+    tied = session.exec(select(order).group_by(order).having(func.count() > 1).limit(1)).first()
+    if tied is not None:
+        for index, item in enumerate(session.exec(select(SavedView).order_by(order, SavedView.id))):
+            item.sort_order = index
+        session.flush()
+    up = move.direction == "up"
+    neighbor = session.exec(
+        select(SavedView)
+        .where(order < row.sort_order if up else order > row.sort_order)
+        .order_by(order.desc() if up else order.asc()).limit(1)
+    ).first()
+    if neighbor is None or neighbor.id != move.expected_neighbor_id:
+        session.rollback()
+        raise ServiceError(409, "Saved view order changed. Refresh and try again.", "saved_view.items_mismatch")
+    row.sort_order, neighbor.sort_order = neighbor.sort_order, row.sort_order
+    row.updated_at = neighbor.updated_at = now_iso()
+    session.commit()
+    return {"ok": True}
+
+
+def delete_saved_view(session: Session, view_id: int, expected_name: str, expected_query_revision: str) -> dict:
+    reserve_writer(session)
+    row = _get_view(session, view_id)
+    if expected_name != row.name or expected_query_revision != _query_revision(row):
+        raise ServiceError(409, "View changed. Review before deleting.", "library.delete_changed")
     session.delete(row)
     session.commit()
     return {"ok": True}

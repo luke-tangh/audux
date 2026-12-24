@@ -17,7 +17,7 @@ TEST_RUNTIME_DIR = tempfile.TemporaryDirectory(
 with pytest.MonkeyPatch.context() as monkeypatch:
     monkeypatch.setattr(Path, "home", lambda: Path(TEST_RUNTIME_DIR.name))
     from app import db
-    from app import models as _models
+    from app import models  # noqa: F401 - register SQLModel tables for schema creation
 
 
 class TestDatabaseSchema:

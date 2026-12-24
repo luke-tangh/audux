@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { MAX_BATCH_SELECTION } from "../../constants";
@@ -12,12 +12,11 @@ type UseAudioSelectionOptions = {
 export function useAudioSelection({ items, notify }: UseAudioSelectionOptions) {
   const { t } = useTranslation();
   const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedAudioIds, setSelectedAudioIds] = useState<Set<number>>(
-    () => new Set()
-  );
+  const [versions, setVersions] = useState<Map<number, string>>(() => new Map());
+  const selectedAudioIds = useMemo(() => new Set(versions.keys()), [versions]);
 
   function clear() {
-    setSelectedAudioIds(new Set());
+    setVersions(new Map());
   }
 
   function enter() {
@@ -43,10 +42,11 @@ export function useAudioSelection({ items, notify }: UseAudioSelectionOptions) {
       return;
     }
 
-    setSelectedAudioIds((current) => {
-      const next = new Set(current);
+    const item = items.find((row) => row.id === audioId);
+    setVersions((current) => {
+      const next = new Map(current);
       if (next.has(audioId)) next.delete(audioId);
-      else next.add(audioId);
+      else if (item) next.set(audioId, item.media_version);
       return next;
     });
   }
@@ -61,20 +61,20 @@ export function useAudioSelection({ items, notify }: UseAudioSelectionOptions) {
       notify(t("library.selection.firstSelected", { count: MAX_BATCH_SELECTION }), "info");
     }
 
-    setSelectedAudioIds((current) => {
+    setVersions((current) => {
       const allLoadedSelected =
         selectableItems.length > 0 &&
         selectableItems.every((item) => current.has(item.id));
       return allLoadedSelected
-        ? new Set()
-        : new Set(selectableItems.map((item) => item.id));
+        ? new Map()
+        : new Map(selectableItems.map((item) => [item.id, item.media_version]));
     });
   }
 
   function remove(audioId: number) {
-    setSelectedAudioIds((current) => {
+    setVersions((current) => {
       if (!current.has(audioId)) return current;
-      const next = new Set(current);
+      const next = new Map(current);
       next.delete(audioId);
       return next;
     });
@@ -83,6 +83,7 @@ export function useAudioSelection({ items, notify }: UseAudioSelectionOptions) {
   return {
     selectionMode,
     selectedAudioIds,
+    versions,
     clear,
     enter,
     exit,

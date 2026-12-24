@@ -1,11 +1,13 @@
 # Audux v2.0 发布验证清单
 
+> `VERSION` 标记本次发布目标 `2.0.0`。升级验证以唯一已发布的版本 `1.0.0` 为基线。
+
 [开发与贡献](README.md) · [中文文档首页](../README.md) · [English](../../en/contributing/release-checklist.md) · 简体中文
 
 > 手动执行 workflow 只验证候选构建，不创建公开 GitHub Release。只有完成本清单并留存
 > 三平台记录后，才可推送与 `VERSION` 一致的稳定版 tag。
 
-当前 Lite 候选版本为 `2.0.0`，应用数据库 schema 为 v6，归档格式为 v1。版本号以仓库根目录
+当前开发版的数据库 schema 为 v11，归档格式为 v5。版本号以仓库根目录
 `VERSION` 为准。
 
 这份清单用于 v2.0 候选构建和正式 tag。测试必须使用临时媒体库和测试数据目录，不要直接
@@ -94,11 +96,11 @@ Linux 构建会自动运行下列演练。在保留完整 Git 历史的仓库根
 uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist/audux-lite
 ```
 
-脚本从 Git 读取 `0.9.0-beta.1` 和 `1.0.0` 的后端代码，在独立的临时主目录生成资料库、
-音频和快照。用打包版读取、编辑并重启，分别恢复手动快照与 `pre_update` 快照，再用旧版
-后端打开。核对业务表、全文检索、媒体内容、恢复前安全快照和 SQLite 完整性。
+脚本从 Git 读取 `0.9.0-beta.1` 和 `1.0.0` 的后端代码生成 v6 资料库。验证打包版拒绝打开，
+原库和备份摘要保持不变，旧版仍能读取。另在独立 v11 目录中编辑元数据、重启并恢复手动快照，
+核对业务表、全文检索、媒体内容、恢复前安全快照和 SQLite 完整性。
 
-使用 schema v6 的临时测试数据：
+使用 schema v11 的临时测试数据：
 
 - 手动备份执行 `PRAGMA quick_check` 返回 `ok`。
 - 音频、标签、playlist、transcript、任务历史和设置仍可读取。
@@ -110,8 +112,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
   空间不足均应在切换前被拒绝。
 - Lite 保留待恢复请求并明确提示手动重启。
 - 模拟目标库初始化失败时自动换回恢复前快照，并在设置中显示 rolled_back 结果。
-- 用 `0.9.0-beta.1` 和 `1.0.0` 的 schema v6 数据启动 Lite，确认无需迁移且数据未被改写；再按
-  [兼容性契约](../reference/compatibility.md#弃用备份与回滚)用 `pre_update` 快照演练回滚。
+- 确认开发版拒绝 v6、v7、v8、v9、v10 数据库和快照以及 v1、v2、v3、v4 归档，并保留原文件。用原程序和原目录验证回退。
 
 ## 5. Backend 生命周期与 Provider
 

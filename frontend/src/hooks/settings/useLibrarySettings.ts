@@ -106,6 +106,22 @@ export function useLibrarySettings({
     }
   }
 
+  async function mapArchiveRoot(root: LibraryRoot, target: LibraryRoot) {
+    if (!await dialog.confirm({
+      title: t("settings.library.map"),
+      message: t("settings.library.mapConfirm", { source: root.path, target: target.path }),
+      confirmLabel: t("settings.library.map"),
+      cancelLabel: t("common.actions.cancel")
+    })) return;
+    try {
+      await api.mapArchiveRoot(root.id, target.id);
+      await load();
+      refresh();
+    } catch (error) {
+      notify?.(error instanceof Error ? error.message : String(error), "error");
+    }
+  }
+
   async function toggleRoot(root: LibraryRoot, isEnabled: boolean) {
     try {
       await api.updateLibraryRoot(root.id, { is_enabled: isEnabled });
@@ -200,21 +216,24 @@ export function useLibrarySettings({
   }
 
   async function deletePlaylist(playlist: Playlist) {
-    const ok = await dialog.confirm({
-      title: t("settings.playlist.deleteTitle"),
-      message: t("settings.playlist.deleteMessage", { name: playlist.name }),
-      confirmLabel: t("settings.playlist.deleteConfirm"),
-      cancelLabel: t("common.actions.cancel"),
-      tone: "danger",
-      destructive: true
-    });
-    if (!ok) return;
     try {
-      const result = await api.deletePlaylist(playlist.id);
+      const preview = await api.previewPlaylistDeletion(playlist.id);
+      const ok = await dialog.confirm({
+        title: t("settings.playlist.deleteTitle"),
+        message: t("settings.playlist.deleteMessage", { name: preview.name, count: preview.entry_count }),
+        confirmLabel: t("settings.playlist.deleteConfirm"),
+        cancelLabel: t("common.actions.cancel"),
+        tone: "danger",
+        destructive: true
+      });
+      if (!ok) return;
+      const result = await api.deletePlaylist(playlist.id, preview.revision);
       await load();
       refresh();
       notify?.(t("settings.playlist.deleted", { count: result.removed_items }), "success");
     } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 409 || status === 404) await load().catch(() => undefined);
       notify?.(error instanceof Error ? error.message : String(error), "error");
     }
   }
@@ -228,6 +247,7 @@ export function useLibrarySettings({
     playlists,
     reload: load,
     addRoot,
+    mapArchiveRoot,
     toggleRoot,
     removeRoot,
     scan,

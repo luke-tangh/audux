@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 
 from tests.api_test_support import ApiIntegrationTest
 from app import main as main_module
-from app import task_handlers, task_repository, tasks
+from app import settings_reader, task_handlers, task_repository, tasks
 from app.asr_config import build_asr_task_payload
 from app.models import AITask, AudioItem, Setting, Transcript, TranscriptSegment
 from app.services.errors import ServiceError
@@ -18,47 +18,46 @@ def anyio_backend() -> str:
 
 class TestTaskStateTransitions(ApiIntegrationTest):
     @pytest.fixture(autouse=True)
-    def setup_audio(self, api_test_context, monkeypatch):
+    def setup_audio(self, api_test_context):
         library = self.root_path / "library"
         root = self.add_library_root(library)
         self.audio = self.add_audio(library / "task.mp3", root_id=root.id)
-        monkeypatch.setattr(tasks, "engine", self.engine)
 
     def test_create_task_enforces_one_active_task_but_allows_history(self):
         with Session(self.engine) as session:
-            first = tasks.create_task(
+            first = task_repository.create_task(
                 session,
                 self.audio.id,
                 "analyze",
                 {"provider": "local"},
             )
             assert first.status == "pending"
-            assert tasks._snapshot_task(first).input_payload == {"provider": "local"}
+            assert task_repository._snapshot_task(first).input_payload["provider"] == "local"
 
-            with pytest.raises(tasks.ActiveTaskConflict):
-                tasks.create_task(session, self.audio.id, "analyze")
+            with pytest.raises(task_repository.ActiveTaskConflict):
+                task_repository.create_task(session, self.audio.id, "analyze")
 
             first = session.get(AITask, first.id)
             first.status = "done"
             session.add(first)
             session.commit()
 
-            second = tasks.create_task(session, self.audio.id, "analyze")
+            second = task_repository.create_task(session, self.audio.id, "analyze")
             assert second.id != first.id
 
     def test_claim_and_finalize_done_updates_task_and_audio_together(self):
         with Session(self.engine) as session:
-            first = tasks.create_task(session, self.audio.id, "analyze")
-            second = tasks.create_task(session, self.audio.id, "transcribe")
+            first = task_repository.create_task(session, self.audio.id, "analyze")
+            second = task_repository.create_task(session, self.audio.id, "transcribe")
 
-            claimed = tasks.claim_next_pending_task(session)
+            claimed = task_repository.claim_next_pending_task(session)
             assert claimed.id == first.id
             assert claimed.status == "running"
             assert claimed.started_at is not None
 
-            next_claimed = tasks.claim_next_pending_task(session)
+            next_claimed = task_repository.claim_next_pending_task(session)
             assert next_claimed.id == second.id
-            assert tasks.claim_next_pending_task(session) is None
+            assert task_repository.claim_next_pending_task(session) is None
 
             first_id = first.id
             task_repository.complete_task(session, first.id, {"description": "done"})
@@ -75,8 +74,8 @@ class TestTaskStateTransitions(ApiIntegrationTest):
 
     def test_cancel_wins_before_a_stale_worker_publishes_results(self):
         with Session(self.engine) as worker, Session(self.engine) as client:
-            tasks.create_task(worker, self.audio.id, "analyze")
-            claimed = tasks.claim_next_pending_task(worker)
+            task_repository.create_task(worker, self.audio.id, "analyze")
+            claimed = task_repository.claim_next_pending_task(worker)
             task_id = claimed.id
             audio = worker.get(AudioItem, self.audio.id)
             task_repository.request_task_cancel(client, task_id)
@@ -86,7 +85,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             with pytest.raises(task_repository.TaskCanceled):
                 task_repository.complete_task(worker, task_id, {"description": audio.description_ai})
             worker.rollback()
-            tasks.finalize_canceled_task(worker, task_id)
+            task_repository.finalize_canceled_task(worker, task_id)
             assert worker.get(AITask, task_id).status == "canceled"
             assert worker.get(AITask, task_id).output_payload is None
             assert worker.get(AudioItem, self.audio.id).description_ai is None
@@ -94,16 +93,20 @@ class TestTaskStateTransitions(ApiIntegrationTest):
 
     def test_stale_retry_cannot_reset_a_running_attempt(self):
         with Session(self.engine) as stale, Session(self.engine) as worker:
-            task = tasks.create_task(stale, self.audio.id, "analyze")
+            task = task_repository.create_task(stale, self.audio.id, "analyze")
             task.status = "failed"
             stale.commit()
             stale.refresh(task)
             current = worker.get(AITask, task.id)
             task_repository.stage_retry(worker, current, current.input_payload)
             worker.commit()
-            claimed = tasks.claim_next_pending_task(worker)
+            from app.models import TaskAttempt
+
+            previous = worker.get(TaskAttempt, (task.id, 0))
+            assert previous.status == "failed" and previous.input_payload == task.input_payload
+            claimed = task_repository.claim_next_pending_task(worker)
             assert claimed.status == "running"
-            with pytest.raises(tasks.ActiveTaskConflict):
+            with pytest.raises(task_repository.ActiveTaskConflict):
                 task_repository.stage_retry(stale, task, task.input_payload)
             stale.rollback()
             stale.refresh(task)
@@ -112,7 +115,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
 
     def test_failure_and_cancel_paths_preserve_structured_error_state(self):
         with Session(self.engine) as session:
-            failed = tasks.create_task(session, self.audio.id, "transcribe")
+            failed = task_repository.create_task(session, self.audio.id, "transcribe")
             failed.status = "running"
             session.add(failed)
             session.commit()
@@ -136,7 +139,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             assert failed.error_params == '{"provider": "external"}'
             assert audio.transcript_status == "failed"
 
-            canceled = tasks.create_task(session, self.audio.id, "analyze")
+            canceled = task_repository.create_task(session, self.audio.id, "analyze")
             canceled.status = "cancel_requested"
             session.add(canceled)
             session.commit()
@@ -156,7 +159,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
 
     def test_finalize_cancel_updates_task_and_audio_in_one_commit(self, monkeypatch):
         with Session(self.engine) as session:
-            task = tasks.create_task(session, self.audio.id, "analyze")
+            task = task_repository.create_task(session, self.audio.id, "analyze")
             task.status = "cancel_requested"
             session.add(task)
             session.commit()
@@ -169,7 +172,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 original_commit()
 
             monkeypatch.setattr(session, "commit", tracked_commit)
-            tasks.finalize_canceled_task(session, int(task.id))
+            task_repository.finalize_canceled_task(session, int(task.id))
 
             assert commit_count == 1
             assert session.get(AITask, task.id).status == "canceled"
@@ -268,11 +271,11 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             )
             session.commit()
 
-            assert tasks.get_setting_int(session, "valid-int", 3) == 12
-            assert tasks.get_setting_int(session, "invalid-int", 3) == 3
-            assert tasks.get_setting_int(session, "missing", 3) == 3
-            assert tasks.get_setting_float(session, "valid-float", 0.5) == 1.25
-            assert tasks.get_setting_float(session, "empty-float", 0.5) == 0.5
+            assert settings_reader.get_setting_int(session, "valid-int", 3) == 12
+            assert settings_reader.get_setting_int(session, "invalid-int", 3) == 3
+            assert settings_reader.get_setting_int(session, "missing", 3) == 3
+            assert settings_reader.get_setting_float(session, "valid-float", 0.5) == 1.25
+            assert settings_reader.get_setting_float(session, "empty-float", 0.5) == 0.5
 
     @pytest.mark.anyio
     async def test_external_chunking_snapshot_is_dispatched_and_persisted(
@@ -300,7 +303,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 session.add(Setting(key=key, value=value))
             session.commit()
 
-            task = tasks.create_task(
+            task = task_repository.create_task(
                 session,
                 self.audio.id,
                 "transcribe",
@@ -309,7 +312,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             task.status = "running"
             session.add(task)
             session.commit()
-            snapshot = tasks._snapshot_task(task)
+            snapshot = task_repository._snapshot_task(task)
 
         captured: dict = {}
 
@@ -334,7 +337,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             fake_chunked_transcription,
         )
 
-        await tasks.handle_transcribe_task(snapshot)
+        await task_handlers.handle_transcribe_task(snapshot)
 
         assert captured["maximum_seconds"] == 28
         assert captured["overlap_seconds"] == 1.5
@@ -363,7 +366,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
     ):
         with Session(self.engine) as session:
             old_transcript = Transcript(
-                audio_id=self.audio.id,
+                media_version=self.audio.media_version, audio_id=self.audio.id,
                 full_text="old transcript",
                 model_name="old-model",
             )
@@ -386,7 +389,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 session.add(Setting(key=key, value=value))
             session.commit()
 
-            task = tasks.create_task(
+            task = task_repository.create_task(
                 session,
                 self.audio.id,
                 "transcribe",
@@ -395,7 +398,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             task.status = "running"
             session.add(task)
             session.commit()
-            snapshot = tasks._snapshot_task(task)
+            snapshot = task_repository._snapshot_task(task)
 
         async def fake_external_transcription(**kwargs):
             return {
@@ -417,7 +420,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             fake_external_transcription,
         )
 
-        await tasks.handle_transcribe_task(snapshot)
+        await task_handlers.handle_transcribe_task(snapshot)
 
         with Session(self.engine) as session:
             transcript = session.exec(
@@ -458,7 +461,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 session.add(Setting(key=key, value=value))
             session.commit()
 
-            task = tasks.create_task(
+            task = task_repository.create_task(
                 session,
                 self.audio.id,
                 "transcribe",
@@ -467,7 +470,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             task.status = "running"
             session.add(task)
             session.commit()
-            snapshot = tasks._snapshot_task(task)
+            snapshot = task_repository._snapshot_task(task)
 
         async def fake_external_transcription(**kwargs):
             return {
@@ -489,7 +492,7 @@ class TestTaskStateTransitions(ApiIntegrationTest):
             fake_external_transcription,
         )
 
-        await tasks.handle_transcribe_task(snapshot)
+        await task_handlers.handle_transcribe_task(snapshot)
 
         with Session(self.engine) as session:
             transcript = session.exec(
@@ -511,18 +514,18 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                     Setting(key="llm.model_name", value="local-model"),
                     Setting(key="ai.output_language", value="en"),
                     Transcript(
-                        audio_id=int(self.audio.id),
+                        media_version=self.audio.media_version, audio_id=int(self.audio.id),
                         full_text="A local transcript used as evidence.",
                         is_current=True,
                     ),
                 ]
             )
             session.commit()
-            task = tasks.create_task(session, int(self.audio.id), "analyze")
+            task = task_repository.create_task(session, int(self.audio.id), "analyze")
             task.status = "running"
             session.add(task)
             session.commit()
-            snapshot = tasks._snapshot_task(task)
+            snapshot = task_repository._snapshot_task(task)
 
         captured: dict = {}
 
@@ -578,11 +581,11 @@ class TestTaskStateTransitions(ApiIntegrationTest):
                 ]
             )
             session.commit()
-            task = tasks.create_task(session, int(self.audio.id), "analyze")
+            task = task_repository.create_task(session, int(self.audio.id), "analyze")
             task.status = "running"
             session.add(task)
             session.commit()
-            snapshot = tasks._snapshot_task(task)
+            snapshot = task_repository._snapshot_task(task)
 
         async def fake_chat(**kwargs):
             return {"choices": [{"message": {"content": "not-json"}}]}

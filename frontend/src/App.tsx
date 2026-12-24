@@ -69,11 +69,13 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
     setSelected,
     selectionMode,
     selectedAudioIds,
+    selectedMediaVersions,
 
     playing,
     playbackQueue,
     playingIndex,
     playRequestId,
+    playStartSeconds,
 
     q,
     setQ,
@@ -99,7 +101,6 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
     tags,
     roots,
     playlists,
-    manualPlaylists,
     savedViews,
     activeSavedViewId,
     savedViewDirty,
@@ -107,6 +108,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
     isSmartPlaylist,
 
     loading,
+    batchReady,
     refreshing,
     loadingMore,
     loadError,
@@ -146,7 +148,9 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
     clearAudioSelection,
 
     playAudio,
+    playQueueIndex,
     playAudioAt,
+    playReferencedAudio,
     addToQueue,
     playNextAudio,
     playPrevious,
@@ -229,16 +233,6 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
     } finally {
       quitPending.current = false;
     }
-  }
-
-  async function playReferencedAudio(audioId: number, seconds: number) {
-    const existing = playbackQueue.find((row) => row.id === audioId)
-      || audioItems.find((row) => row.id === audioId);
-    const item = existing || (await api.getAudioDetail(audioId)).audio;
-    const queue = playbackQueue.some((row) => row.id === audioId)
-      ? playbackQueue
-      : [item, ...playbackQueue];
-    await playAudioAt(item, seconds, queue);
   }
 
   if (startupState !== "ready") {
@@ -354,6 +348,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
             <AgentPanel
               selected={selected}
               selectedAudioIds={selectedAudioIds}
+              selectedMediaVersions={selectedMediaVersions}
               selectedPlaylistId={selectedPlaylistId}
               activeSavedViewId={activeSavedViewId}
               selectedTag={selectedTag}
@@ -371,6 +366,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
             <OrganizationPanel
               selected={selected}
               selectedAudioIds={selectedAudioIds}
+              selectedMediaVersions={selectedMediaVersions}
               selectedPlaylistId={selectedPlaylistId}
               activeSavedViewId={activeSavedViewId}
               selectedTag={selectedTag}
@@ -426,6 +422,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
                 q={q}
                 isLoading={loading}
                 isRefreshing={refreshing}
+                batchDisabled={!batchReady}
                 loadError={loadError}
                 onOpenSettings={() => {
                   if (roots.length === 0) setOnboardingOpen(true);
@@ -438,7 +435,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
                 hasMore={audioHasMore}
                 isLoadingMore={loadingMore}
                 onLoadMore={loadMoreAudioItems}
-                selectedId={selected?.id}
+                selectedItem={selected}
                 selectionMode={selectionMode}
                 selectedAudioIds={selectedAudioIds}
                 onSelect={openInspector}
@@ -491,7 +488,7 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
                   onPlayAt={(item, seconds) => playAudioAt(item, seconds, audioItems)}
                   onAddToQueue={addToQueue}
                   onPlayNext={playNextAudio}
-                  playlists={manualPlaylists}
+                  playlists={playlists}
                   selectedPlaylistId={selectedPlaylistId}
                   onDeleted={handleAudioDeleted}
                   onClose={() => void closeInspector()}
@@ -510,11 +507,12 @@ function Workspace({ onShutdown }: { onShutdown: () => void }) {
         queue={playbackQueue}
         queueIndex={playingIndex}
         playRequestId={playRequestId}
+        playStartSeconds={playStartSeconds}
         canPrevious={playingIndex > 0}
         canNext={playingIndex >= 0 && playingIndex < playbackQueue.length - 1}
         onPrevious={playPrevious}
         onNext={playNext}
-        onQueueSelect={(index) => void playAudio(playbackQueue[index], playbackQueue)}
+        onQueueSelect={(index) => playQueueIndex(index)}
         onQueueRemove={(index) => void removeQueueItem(index)}
         onQueueMove={moveQueueItem}
         onQueueClear={clearQueue}

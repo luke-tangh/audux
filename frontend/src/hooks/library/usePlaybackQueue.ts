@@ -24,6 +24,11 @@ type UsePlaybackQueueParams = {
   notify: Notify;
 };
 
+function matchesEntry(row: AudioItem, item: AudioItem) {
+  return row.id === item.id && row.media_version === item.media_version &&
+    (item.playlist_item_id == null || row.playlist_item_id === item.playlist_item_id);
+}
+
 export const PLAYBACK_SESSION_STORAGE_KEY = "audux-playback-session";
 
 export function usePlaybackQueue({
@@ -41,10 +46,20 @@ export function usePlaybackQueue({
   const [playing, setPlaying] = useState<AudioItem | null>(null);
   const [playbackQueue, setPlaybackQueue] = useState<AudioItem[]>([]);
   const [playingIndex, setPlayingIndex] = useState(-1);
-  const [playRequestId, setPlayRequestId] = useState(0);
+  const [request, setRequest] = useState<{
+    sequence: number; id: number; version: string; start?: number;
+  }>({ sequence: 0, id: 0, version: "" });
+  const playRequestId = playing?.id === request.id && playing.media_version === request.version
+    ? request.sequence : 0;
   const [sessionHydrated, setSessionHydrated] = useState(false);
   const playbackQueueRef = useRef(playbackQueue);
   const playingRef = useRef(playing);
+  const playIntent = useRef(0);
+  const renderedIntent = playIntent.current;
+  type SavedProgress = Pick<AudioItem, "media_version" | "last_played_at" | "last_position_seconds">;
+  const savesDuringValidation = useRef<Map<number, SavedProgress> | null>(null);
+  const indexRef = useRef(playingIndex);
+  indexRef.current = playingIndex;
 
   playbackQueueRef.current = playbackQueue;
   playingRef.current = playing;
@@ -63,38 +78,45 @@ export function usePlaybackQueue({
       };
     }
 
+    const intent = playIntent.current;
     async function restore() {
       try {
         await ensureBackendReady();
-        const resolution = await api.resolvePlaybackQueue(stored!.audio_ids);
-        if (canceled) return;
+        const resolution = await api.resolvePlaybackQueue([...new Set(stored!.audio_ids)]);
+        if (canceled || intent !== playIntent.current) return;
 
+        const rows = new Map(resolution.items.map(row => [row.id, row]));
+        const queue = stored!.audio_ids.flatMap((id, i) => {
+          const row = rows.get(id);
+          return row && row.media_version === stored!.media_versions[i] ? [row] : [];
+        });
         const nextIndex = restoredCurrentIndex(
-          stored!.audio_ids,
-          stored!.current_audio_id,
-          resolution.items
+          stored!.audio_ids, stored!.current_audio_id, queue, stored!.current_index, stored!.media_versions
         );
-        const current = nextIndex >= 0 ? resolution.items[nextIndex] : null;
+        const current = nextIndex >= 0 ? queue[nextIndex] : null;
 
-        setPlaybackQueue(resolution.items);
+        setPlaybackQueue(queue);
         setPlayingIndex(nextIndex);
         setPlaying(current);
-        setSessionHydrated(true);
 
-        if (resolution.skipped.length > 0) {
+        const skipped = stored!.audio_ids.length - queue.length;
+        if (skipped > 0) {
           notify(
-            t("queue.restoredSkipped", { count: resolution.skipped.length }),
+            resolution.skipped.some(row => row.reason === "media_changed")
+              ? t("queue.mediaChanged") : t("queue.restoredSkipped", { count: skipped }),
             "info"
           );
         }
       } catch (error) {
-        if (canceled) return;
+        if (canceled || intent !== playIntent.current) return;
         preserveStoredSessionOnceRef.current = true;
-        setSessionHydrated(true);
         notify(
           t("queue.restoreFailed", { error: error instanceof Error ? error.message : String(error) }),
           "error"
         );
+      } finally {
+        // A newer user choice still needs to be persisted when restoration loses.
+        if (!canceled) setSessionHydrated(true);
       }
     }
 
@@ -112,40 +134,56 @@ export function usePlaybackQueue({
     if (queueSnapshot.length === 0) return;
 
     const storedIds = queueSnapshot.map((item) => item.id);
-    const currentAudioId = playingRef.current?.id ?? null;
+    const saved = new Map<number, SavedProgress>();
+    savesDuringValidation.current = saved;
     let canceled = false;
 
     async function validateQueue() {
       try {
         await ensureBackendReady();
-        const resolution = await api.resolvePlaybackQueue(storedIds);
-        if (canceled) return;
-
-        const currentIds = playbackQueueRef.current.map((item) => item.id);
-        if (
-          currentIds.length !== storedIds.length ||
-          currentIds.some((audioId, index) => audioId !== storedIds[index])
-        ) {
-          return;
+        // Keep the current queue intact until every chunk has succeeded.
+        const ids = Array.from(new Set(storedIds));
+        const resolved: AudioItem[] = [];
+        let changed = false;
+        for (let start = 0; start < ids.length; start += MAX_PLAYBACK_QUEUE_SIZE) {
+          const page = await api.resolvePlaybackQueue(ids.slice(start, start + MAX_PLAYBACK_QUEUE_SIZE));
+          if (canceled) return;
+          resolved.push(...page.items);
+          changed ||= page.skipped.some(row => row.reason === "media_changed");
         }
 
-        const nextIndex = restoredCurrentIndex(
-          storedIds,
-          currentAudioId,
-          resolution.items
-        );
-        setPlaybackQueue(resolution.items);
-        setPlayingIndex(nextIndex);
-        setPlaying(nextIndex >= 0 ? resolution.items[nextIndex] : null);
+        const latest = playbackQueueRef.current;
+        if (latest.length !== queueSnapshot.length || latest.some((item, index) =>
+          item.id !== queueSnapshot[index].id || item.media_version !== queueSnapshot[index].media_version
+        )) return;
 
-        if (resolution.skipped.length > 0) {
+        const rows = new Map(resolved.map(item => [item.id, item]));
+        const valid = latest.flatMap(entry => {
+          const row = rows.get(entry.id);
+          if (!row || row.media_version !== entry.media_version) return [];
+          const progress = saved.get(entry.id);
+          return [{
+            ...row,
+            ...(progress?.media_version === row.media_version ? progress : {}),
+            playlist_item_id: entry.playlist_item_id,
+            playlist_order_index: entry.playlist_order_index
+          }];
+        });
+        const nextIndex = restoredCurrentIndex(storedIds, playingRef.current?.id ?? null, valid, indexRef.current, latest.map(item => item.media_version));
+        setPlaybackQueue(valid);
+        setPlayingIndex(nextIndex);
+        setPlaying(nextIndex >= 0 ? valid[nextIndex] : null);
+
+        if (valid.length < storedIds.length) {
           notify(
-            t("queue.updatedSkipped", { count: resolution.skipped.length }),
+            changed ? t("queue.mediaChanged") : t("queue.updatedSkipped", { count: storedIds.length - valid.length }),
             "info"
           );
         }
       } catch (error) {
         console.error("Failed to validate playback queue", error);
+      } finally {
+        if (savesDuringValidation.current === saved) savesDuringValidation.current = null;
       }
     }
 
@@ -153,6 +191,7 @@ export function usePlaybackQueue({
 
     return () => {
       canceled = true;
+      savesDuringValidation.current = null;
     };
   }, [sessionHydrated, validationToken, ensureBackendReady, notify]);
 
@@ -168,15 +207,18 @@ export function usePlaybackQueue({
       preferenceStorage,
       PLAYBACK_SESSION_STORAGE_KEY,
       playbackQueue,
-      playing?.id ?? null
+      playing?.id ?? null, playingIndex
     );
-  }, [sessionHydrated, playbackQueue, playing?.id]);
+  }, [sessionHydrated, playbackQueue, playing?.id, playingIndex]);
 
-  function handlePlaybackPositionSaved(audioId: number, position: number) {
+  function handlePlaybackPositionSaved(audioId: number, position: number, mediaVersion: string) {
     const lastPlayedAt = new Date().toISOString();
+    savesDuringValidation.current?.set(audioId, {
+      media_version: mediaVersion, last_position_seconds: position, last_played_at: lastPlayedAt
+    });
 
     const patch = (item: AudioItem): AudioItem =>
-      item.id === audioId
+      item.id === audioId && item.media_version === mediaVersion
         ? {
             ...item,
             last_position_seconds: position,
@@ -190,46 +232,58 @@ export function usePlaybackQueue({
     setPlaying((prev) => (prev ? patch(prev) : prev));
   }
 
-  function playQueueIndex(index: number, queue: AudioItem[] = playbackQueue) {
+  function playQueueIndex(index: number, queue: AudioItem[] = playbackQueue, start?: number) {
     const item = queue[index];
     if (!item) return;
 
+    playIntent.current++;
+    playingRef.current = item;
+    playbackQueueRef.current = queue;
     setPlaybackQueue(queue);
     setPlayingIndex(index);
     setPlaying(item);
-    setSelected(item);
-    setPlayRequestId((value) => value + 1);
-
+    setRequest((previous) => ({
+      sequence: previous.sequence + 1, id: item.id, version: item.media_version, start
+    }));
   }
 
-  async function playAudio(item: AudioItem, queue: AudioItem[] = audioItems) {
-    const nextQueue = queue.length > 0 ? queue : [item];
-    const index = Math.max(
-      0,
-      nextQueue.findIndex((row) => row.id === item.id)
-    );
-
-    playQueueIndex(index, nextQueue);
+  async function playAudio(item: AudioItem, queue: AudioItem[] = audioItems, start?: number) {
+    const index = queue.findIndex(row => matchesEntry(row, item));
+    if (index < 0) playQueueIndex(0, [item], start);
+    else playQueueIndex(index, queue, start);
   }
 
-  async function playAudioAt(
-    item: AudioItem,
-    startSeconds: number,
-    queue: AudioItem[] = audioItems
-  ) {
-    await playAudio(item, queue);
+  function playAudioAt(item: AudioItem, startSeconds: number, queue: AudioItem[] = audioItems) {
+    return playAudio(item, queue, Math.max(0, startSeconds));
+  }
 
-    window.setTimeout(() => {
-      const audioEl = document.querySelector("audio");
-      if (audioEl) {
-        audioEl.currentTime = startSeconds;
-        audioEl.play().catch(console.error);
+  async function playReferencedAudio(audioId: number, seconds: number, mediaVersion: string) {
+    const intent = ++playIntent.current;
+    try {
+      // Resolve again on click. Both the displayed evidence and the queue can be stale.
+      const { items, skipped } = await api.resolvePlaybackQueue([audioId]);
+      if (intent !== playIntent.current) return;
+      const item = items.find(row => row.id === audioId && row.media_version === mediaVersion);
+      if (!item || item.is_missing) {
+        notify(t(skipped.some(row => row.reason === "media_changed") ? "queue.mediaChanged" : "organization.evidenceUnavailable"), "error");
+        return;
       }
-    }, 160);
+      const current = playbackQueueRef.current;
+      const queue = current.some(row => row.id === audioId)
+        ? current.map(row => row.id === audioId
+          ? { ...item, playlist_item_id: row.playlist_item_id, playlist_order_index: row.playlist_order_index }
+          : row)
+        : [item, ...current];
+      await playAudioAt(item, seconds, queue);
+    } catch (error) {
+      if (intent === playIntent.current) {
+        notify(error instanceof Error ? error.message : String(error), "error");
+      }
+    }
   }
 
   function addToQueue(item: AudioItem) {
-    if (playbackQueue.some((row) => row.id === item.id)) {
+    if (playbackQueue.some(row => matchesEntry(row, item))) {
       notify(t("queue.alreadyAdded"), "info");
       return;
     }
@@ -239,39 +293,32 @@ export function usePlaybackQueue({
       return;
     }
 
+    playIntent.current++;
     setPlaybackQueue((rows) => [...rows, item]);
     notify(t("queue.added"), "success");
   }
 
   function playNextAudio(item: AudioItem) {
-    if (playing?.id === item.id) {
+    if (playing && matchesEntry(playing, item)) {
       notify(t("queue.playing"), "info");
       return;
     }
 
-    if (
-      playbackQueue.length >= MAX_PLAYBACK_QUEUE_SIZE &&
-      !playbackQueue.some((row) => row.id === item.id)
-    ) {
+    const existing = playbackQueue.findIndex(row => matchesEntry(row, item));
+    if (playbackQueue.length >= MAX_PLAYBACK_QUEUE_SIZE && existing < 0) {
       notify(t("queue.maximum", { count: MAX_PLAYBACK_QUEUE_SIZE }), "info");
       return;
     }
 
-    const currentAudioId = playing?.id;
-    const nextQueue = playbackQueue.filter((row) => row.id !== item.id);
-    const currentIndex =
-      currentAudioId === undefined
-        ? -1
-        : nextQueue.findIndex((row) => row.id === currentAudioId);
-    const insertionIndex = currentIndex >= 0 ? currentIndex + 1 : 0;
+    const nextQueue = [...playbackQueue];
+    if (existing >= 0) nextQueue.splice(existing, 1);
+    const currentIndex = existing >= 0 && existing < playingIndex ? playingIndex - 1 : playingIndex;
+    const insertionIndex = currentIndex + 1;
 
+    playIntent.current++;
     nextQueue.splice(insertionIndex, 0, item);
     setPlaybackQueue(nextQueue);
-    setPlayingIndex(
-      currentAudioId === undefined
-        ? -1
-        : nextQueue.findIndex((row) => row.id === currentAudioId)
-    );
+    setPlayingIndex(currentIndex);
     notify(t("queue.playNext"), "success");
   }
 
@@ -280,14 +327,19 @@ export function usePlaybackQueue({
     void playQueueIndex(playingIndex - 1, playbackQueue);
   }
 
-  function playNext() {
-    if (playingIndex < 0 || playingIndex >= playbackQueue.length - 1) return;
-    void playQueueIndex(playingIndex + 1, playbackQueue);
+  function playNext(source: "ended" | "manual" = "manual") {
+    // A delayed ended event belongs to the old play intent. A click supersedes it.
+    if (source === "ended" && (renderedIntent !== playIntent.current || playingIndex !== indexRef.current)) return;
+    const queue = playbackQueueRef.current;
+    const index = indexRef.current;
+    if (index < 0 || index >= queue.length - 1) return;
+    playQueueIndex(index + 1, queue);
   }
 
   async function removeQueueItem(index: number) {
     if (index < 0 || index >= playbackQueue.length) return;
 
+    playIntent.current++;
     const nextQueue = playbackQueue.filter((_, rowIndex) => rowIndex !== index);
 
     if (index === playingIndex) {
@@ -326,6 +378,7 @@ export function usePlaybackQueue({
     });
 
     if (!ok) return;
+    playIntent.current++;
 
     setPlaybackQueue([]);
     setPlayingIndex(-1);
@@ -344,6 +397,7 @@ export function usePlaybackQueue({
       return;
     }
 
+    playIntent.current++;
     const nextQueue = [...playbackQueue];
     const [moved] = nextQueue.splice(sourceIndex, 1);
     nextQueue.splice(targetIndex, 0, moved);
@@ -366,35 +420,13 @@ export function usePlaybackQueue({
   function handleAudioDeleted(audioId: number) {
     setSelected((prev) => (prev?.id === audioId ? null : prev));
 
-    const removedIndex = playbackQueue.findIndex((item) => item.id === audioId);
-    const currentWasDeleted =
-      playing?.id === audioId ||
-      (playingIndex >= 0 && playbackQueue[playingIndex]?.id === audioId);
-
-    if (removedIndex >= 0) {
-      const nextQueue = playbackQueue.filter((item) => item.id !== audioId);
-      setPlaybackQueue(nextQueue);
-
-      if (currentWasDeleted) {
-        const nextIndex = nextQueue.length > 0
-          ? Math.min(removedIndex, nextQueue.length - 1)
-          : -1;
-        setPlayingIndex(nextIndex);
-        setPlaying(nextIndex >= 0 ? nextQueue[nextIndex] : null);
-      } else {
-        setPlayingIndex((prevIndex) => {
-          if (prevIndex < 0) return -1;
-          if (removedIndex < prevIndex) return prevIndex - 1;
-          if (prevIndex >= nextQueue.length) return nextQueue.length - 1;
-          return prevIndex;
-        });
-      }
-    }
-
-    if (playing?.id === audioId && removedIndex < 0) {
-      setPlaying(null);
-      setPlayingIndex(-1);
-    }
+    const nextQueue = playbackQueue.filter(item => item.id !== audioId);
+    if (nextQueue.length === playbackQueue.length) return;
+    playIntent.current++;
+    const index = restoredCurrentIndex(playbackQueue.map(row => row.id), playing?.id ?? null, nextQueue, playingIndex);
+    setPlaybackQueue(nextQueue);
+    setPlayingIndex(index);
+    setPlaying(nextQueue[index] ?? null);
   }
 
   return {
@@ -402,8 +434,11 @@ export function usePlaybackQueue({
     playbackQueue,
     playingIndex,
     playRequestId,
+    playStartSeconds: playRequestId ? request.start : undefined,
+    playQueueIndex,
     playAudio,
     playAudioAt,
+    playReferencedAudio,
     addToQueue,
     playNextAudio,
     playPrevious,

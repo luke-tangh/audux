@@ -1,9 +1,11 @@
 import type { AudioItem } from "../../types";
 
 export type PlaybackSession = {
-  version: 1;
+  version: 2;
+  media_versions: string[];
   audio_ids: number[];
   current_audio_id: number | null;
+  current_index?: number;
 };
 
 export const MAX_PLAYBACK_QUEUE_SIZE = 500;
@@ -13,22 +15,31 @@ export function parsePlaybackSession(raw: string | null): PlaybackSession | null
 
   try {
     const value = JSON.parse(raw) as Partial<PlaybackSession>;
-    if (value.version !== 1 || !Array.isArray(value.audio_ids)) return null;
-
-    const audioIds = value.audio_ids
-      .filter(
-        (audioId): audioId is number => Number.isInteger(audioId) && audioId > 0
-      )
-      .slice(0, MAX_PLAYBACK_QUEUE_SIZE);
+    const versions = value.media_versions;
+    if (value.version !== 2 || !Array.isArray(value.audio_ids) ||
+        !Array.isArray(versions) || versions.length !== value.audio_ids.length) return null;
+    const audioIds: number[] = [];
+    const mediaVersions: string[] = [];
+    for (const [index, id] of value.audio_ids.entries()) {
+      const version = versions[index];
+      if (!Number.isSafeInteger(id) || id < 1 || typeof version !== "string" ||
+          !version || version.length > 128) return null;
+      audioIds.push(id);
+      mediaVersions.push(version);
+      if (audioIds.length === MAX_PLAYBACK_QUEUE_SIZE) break;
+    }
     const currentAudioId =
       Number.isInteger(value.current_audio_id) && Number(value.current_audio_id) > 0
         ? Number(value.current_audio_id)
         : null;
 
     return {
-      version: 1,
+      version: 2,
+      media_versions: mediaVersions,
       audio_ids: audioIds,
-      current_audio_id: currentAudioId
+      current_audio_id: currentAudioId,
+      ...(value.current_index != null && Number.isInteger(value.current_index) &&
+        audioIds[value.current_index] === currentAudioId ? { current_index: value.current_index } : {})
     };
   } catch {
     return null;
@@ -50,7 +61,8 @@ export function writePlaybackSession(
   storage: Pick<Storage, "setItem" | "removeItem">,
   key: string,
   queue: AudioItem[],
-  currentAudioId: number | null
+  currentAudioId: number | null,
+  currentIndex = queue.findIndex(item => item.id === currentAudioId)
 ) {
   try {
     if (queue.length === 0) {
@@ -59,12 +71,14 @@ export function writePlaybackSession(
     }
 
     // Playing from a long list can create a queue larger than the restore limit.
-    const currentIndex = queue.findIndex((item) => item.id === currentAudioId);
     const start = Math.max(0, currentIndex - MAX_PLAYBACK_QUEUE_SIZE + 1);
+    const entries = queue.slice(start, start + MAX_PLAYBACK_QUEUE_SIZE);
     const session: PlaybackSession = {
-      version: 1,
-      audio_ids: queue.slice(start, start + MAX_PLAYBACK_QUEUE_SIZE).map((item) => item.id),
-      current_audio_id: currentAudioId
+      version: 2,
+      audio_ids: entries.map(item => item.id),
+      media_versions: entries.map(item => item.media_version),
+      current_audio_id: currentAudioId,
+      ...(currentIndex >= 0 ? { current_index: currentIndex - start } : {})
     };
     storage.setItem(key, JSON.stringify(session));
   } catch (error) {
@@ -75,24 +89,18 @@ export function writePlaybackSession(
 export function restoredCurrentIndex(
   storedIds: number[],
   currentAudioId: number | null,
-  resolved: AudioItem[]
+  resolved: AudioItem[],
+  storedIndex = storedIds.indexOf(currentAudioId ?? -1),
+  versions?: string[]
 ): number {
   if (currentAudioId === null || resolved.length === 0) return -1;
 
-  const exactIndex = resolved.findIndex((item) => item.id === currentAudioId);
-  if (exactIndex >= 0) return exactIndex;
-
-  const storedIndex = storedIds.indexOf(currentAudioId);
-  if (storedIndex < 0) return -1;
-
-  const resolvedIds = new Set(resolved.map((item) => item.id));
-  const fallbackId =
-    storedIds.slice(storedIndex + 1).find((audioId) => resolvedIds.has(audioId)) ??
-    [...storedIds.slice(0, storedIndex)]
-      .reverse()
-      .find((audioId) => resolvedIds.has(audioId));
-
-  return fallbackId === undefined
-    ? -1
-    : resolved.findIndex((item) => item.id === fallbackId);
+  if (storedIndex < 0 || storedIds[storedIndex] !== currentAudioId) return -1;
+  const valid = new Map(resolved.map(item => [item.id, item.media_version]));
+  // The resolved queue has been expanded back to the original occurrence order.
+  // A removed current item falls forward to its successor, or back at the end.
+  const preceding = storedIds.slice(0, storedIndex).filter((id, i) =>
+    valid.has(id) && (!versions || valid.get(id) === versions[i])
+  ).length;
+  return Math.min(preceding, resolved.length - 1);
 }

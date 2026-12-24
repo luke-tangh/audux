@@ -12,7 +12,7 @@ class TestStatisticsApi(ApiIntegrationTest):
         second = self.add_audio(library / "second.flac", root_id=root.id)
 
         with Session(self.engine) as session:
-            session.add(Transcript(audio_id=first.id, full_text="sample"))
+            session.add(Transcript(media_version=first.media_version, audio_id=first.id, full_text="sample"))
             first_row = session.get(AudioItem, first.id)
             first_row.title_original = "First"
             first_row.author_original = "Author"
@@ -38,7 +38,7 @@ class TestStatisticsApi(ApiIntegrationTest):
         started = self.client.post(
             f"/audio-items/{first.id}/playback-events",
             headers=headers,
-            json={"start_position_seconds": 12.5},
+            json={"media_version": first.media_version, "start_position_seconds": 12.5},
         )
         assert started.status_code == 200, started.text
         event_id = started.json()["id"]
@@ -128,7 +128,7 @@ class TestStatisticsApi(ApiIntegrationTest):
         missing_audio = self.client.post(
             "/audio-items/999/playback-events",
             headers=self.auth_headers(include_client=True),
-            json={"start_position_seconds": 0},
+            json={"media_version": "missing", "start_position_seconds": 0},
         )
         assert missing_audio.status_code == 404
 

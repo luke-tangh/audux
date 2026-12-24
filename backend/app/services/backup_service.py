@@ -4,19 +4,23 @@ import logging
 import re
 import shutil
 import sqlite3
+import tempfile
 import threading
 import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import URL, create_engine, delete, func, update
 from sqlmodel import Session, select
 
 from .. import db
-from ..models import AITask, AgentRun, LibraryHealthTask, OrganizationRun, ScanTask
+from ..modules.organization.review import close_finished_steps
+from ..task_repository import reconcile_restored_tasks
+from ..models import AITask, AgentRun, LibraryHealthTask, OrganizationRun, ScanTask, Setting, TaskBatch
 from ..time_utils import utc_now_iso, utc_timestamp_iso
 from ..version import APP_VERSION
+from .task_state import BUSY_AUDIO_TASK_STATUSES as ACTIVE_STATUSES
 from .errors import ServiceError
 
 
@@ -26,7 +30,6 @@ BACKUPS_DIR = db.BACKUPS_DIR
 PENDING_RESTORE_PATH = db.APP_DATA_DIR / "pending-database-restore.json"
 RESTORE_RESULT_PATH = db.APP_DATA_DIR / "database-restore-result.json"
 
-ACTIVE_STATUSES = {"pending", "running", "cancel_requested"}
 SAFE_SNAPSHOT_ID = re.compile(r"^[A-Za-z0-9._-]+\.sqlite$")
 MAX_BACKUP_NAME_LENGTH = 80
 MIN_RESTORE_FREE_SPACE = 16 * 1024 * 1024
@@ -52,11 +55,11 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
         raise RuntimeError(f"Invalid restore state file: {path.name}") from error
     if not isinstance(value, dict):
         raise RuntimeError(f"Invalid restore state file: {path.name}")
@@ -115,6 +118,15 @@ def _database_path_for_session(session: Session) -> Path:
     return Path(database).resolve()
 
 
+def _snapshot_bytes(source: Path) -> int:
+    """SQLite backup copies the logical database, including committed WAL pages."""
+    with closing(db.open_readonly(source)) as reader:
+        reader.execute("BEGIN")
+        pages = reader.execute("PRAGMA page_count").fetchone()[0]
+        page_size = reader.execute("PRAGMA page_size").fetchone()[0]
+        return int(pages * page_size)
+
+
 def _normalize_name(name: str | None, fallback: str) -> str:
     normalized = " ".join((name or "").split()).strip()
     if not normalized:
@@ -145,8 +157,20 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _has_unsealed_changes(path: Path) -> bool:
+    for suffix in ("-wal", "-journal"):
+        try:
+            if path.with_name(path.name + suffix).stat().st_size:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def _integrity_error(path: Path) -> str | None:
     try:
+        if _has_unsealed_changes(path):
+            return "Backup has unmerged database changes"
         with closing(db.open_readonly(path)) as connection:
             result = connection.execute("PRAGMA quick_check").fetchone()
     except (OSError, sqlite3.Error):
@@ -229,13 +253,19 @@ def _snapshot_record(snapshot_path: Path) -> dict[str, Any]:
     }
 
 
-def _validated_snapshot(snapshot_id: str) -> tuple[Path, dict[str, Any]]:
+def _validated_snapshot(snapshot_id: str, *, refreshed_safety: bool = False) -> tuple[Path, dict[str, Any]]:
     snapshot_path = _snapshot_path(snapshot_id)
     error = _integrity_error(snapshot_path)
     record = _snapshot_record(snapshot_path)
+    digest = _sha256(snapshot_path) if not error else None
+    # A verification must never bless a substituted file or discard the trusted digest.
+    if record["sha256"] and not refreshed_safety and digest != record["sha256"]:
+        record.update(integrity_status="invalid", restore_compatible=False,
+                      integrity_error=error or "Backup contents changed after creation")
+        return snapshot_path, record
     record["integrity_status"] = "invalid" if error else "valid"
     record["integrity_error"] = error
-    record["sha256"] = _sha256(snapshot_path) if not error else None
+    record["sha256"] = digest
     record["restore_compatible"] = bool(
         not error and record["compatibility_error"] is None
     )
@@ -359,7 +389,7 @@ def prepare_application_update(
             )
 
         source_path = _database_path_for_session(session)
-        current_size = source_path.stat().st_size if source_path.exists() else 0
+        current_size = _snapshot_bytes(source_path)
         BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
         free_bytes = shutil.disk_usage(BACKUPS_DIR).free
         required_bytes = current_size + MIN_RESTORE_FREE_SPACE
@@ -426,42 +456,74 @@ def delete_database_backup(snapshot_id: str) -> dict[str, Any]:
 def active_task_counts(
     session: Session, *, include_review: bool = True
 ) -> tuple[int, int, int, int, int]:
-    ai_count = len(
-        session.exec(select(AITask.id).where(AITask.status.in_(ACTIVE_STATUSES))).all()
+    def count(model) -> int:
+        statuses = (
+            ACTIVE_STATUSES | {"awaiting_review"}
+            if include_review and model is OrganizationRun
+            else ACTIVE_STATUSES
+        )
+        return session.exec(select(func.count()).select_from(model).where(model.status.in_(statuses))).one()
+
+    return count(AITask), count(ScanTask), count(LibraryHealthTask), count(AgentRun), count(OrganizationRun)
+
+
+_RESTORED_MODEL_WORK = (AITask, AgentRun, OrganizationRun)
+
+
+def _snapshot_queue(path: Path) -> dict[str, int]:
+    # Only the switched copy may be changed. Never mutate the snapshot or rollback copy.
+    slots = ", ".join("?" for _ in ACTIVE_STATUSES)
+    with closing(db.open_readonly(path)) as source:
+        return {
+            model.__tablename__: source.execute(
+                f"SELECT count(*) FROM {model.__tablename__} WHERE status IN ({slots})",
+                tuple(ACTIVE_STATUSES),
+            ).fetchone()[0]
+            for model in _RESTORED_MODEL_WORK
+        }
+
+
+def _stop_restored_work(stage: Path) -> None:
+    """Sanitize the private copy before any process can see it as the live library."""
+    timestamp = utc_now_iso()
+    engine = create_engine(URL.create("sqlite", database=str(stage)))
+    try:
+        with Session(engine) as session, session.begin():
+            session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+            _cancel_model_work(session, timestamp)
+    finally:
+        engine.dispose()
+    # The renamed file must contain the whole transaction, independently of sidecars.
+    with closing(sqlite3.connect(stage)) as connection:
+        if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+            raise RuntimeError("Could not seal the restored database")
+    if _integrity_error(stage):
+        raise RuntimeError("Restored database failed verification")
+
+
+def _cancel_model_work(session: Session, timestamp: str) -> None:
+    db.reserve_writer(session)
+    reconcile_restored_tasks(session, timestamp)
+    for model in _RESTORED_MODEL_WORK:
+        session.execute(
+            update(model).where(model.status.in_(ACTIVE_STATUSES))
+            .values(status="canceled", finished_at=timestamp, updated_at=timestamp)
+        )
+    # Do not restore unconsumed submission confirmations.
+    close_finished_steps(session)
+    session.execute(delete(TaskBatch))
+    # Restoring provider configuration must never restore permission to send.
+    session.execute(
+        update(Setting).where(Setting.key.in_([
+            "llm.allow_remote_endpoint", "asr.external.allow_remote_endpoint"
+        ]), Setting.value != "false").values(value="false", updated_at=timestamp)
     )
-    scan_count = len(
-        session.exec(
-            select(ScanTask.id).where(ScanTask.status.in_(ACTIVE_STATUSES))
-        ).all()
-    )
-    health_count = len(
-        session.exec(
-            select(LibraryHealthTask.id).where(
-                LibraryHealthTask.status.in_(ACTIVE_STATUSES)
-            )
-        ).all()
-    )
-    agent_count = len(
-        session.exec(
-            select(AgentRun.id).where(AgentRun.status.in_(ACTIVE_STATUSES))
-        ).all()
-    )
-    organization_count = len(
-        session.exec(
-            select(OrganizationRun.id).where(
-                OrganizationRun.status.in_(
-                    ACTIVE_STATUSES | {"awaiting_review"} if include_review else ACTIVE_STATUSES
-                )
-            )
-        ).all()
-    )
-    return ai_count, scan_count, health_count, agent_count, organization_count
 
 
 def restore_preflight(session: Session, snapshot_id: str) -> dict[str, Any]:
-    _, backup = _validated_snapshot(snapshot_id)
+    target, backup = _validated_snapshot(snapshot_id)
     current_path = _database_path_for_session(session)
-    current_size = current_path.stat().st_size if current_path.exists() else 0
+    current_size = _snapshot_bytes(current_path)
     # Scheduling keeps one safety snapshot. On restart, refreshing that snapshot
     # and staging the restore happen sequentially, so reserve the larger temporary
     # copy in addition to the persistent safety snapshot.
@@ -480,6 +542,12 @@ def restore_preflight(session: Session, snapshot_id: str) -> dict[str, Any]:
     ) = active_task_counts(session)
 
     blockers: list[dict[str, Any]] = []
+    snapshot_queue = {}
+    if backup["restore_compatible"]:
+        try:
+            snapshot_queue = _snapshot_queue(target)
+        except sqlite3.Error:
+            blockers.append({"code": "backup.incompatible", "message": "Cannot inspect snapshot queues"})
     if backup["integrity_status"] != "valid":
         blockers.append(
             {
@@ -534,6 +602,7 @@ def restore_preflight(session: Session, snapshot_id: str) -> dict[str, Any]:
         "ok": not blockers,
         "backup": backup,
         "blockers": blockers,
+        "snapshot_queue": snapshot_queue,
         "active_ai_tasks": active_ai_tasks,
         "active_scan_tasks": active_scan_tasks,
         "active_health_tasks": active_health_tasks,
@@ -545,9 +614,11 @@ def restore_preflight(session: Session, snapshot_id: str) -> dict[str, Any]:
     }
 
 
-def schedule_database_restore(session: Session, snapshot_id: str) -> dict[str, Any]:
+def schedule_database_restore(session: Session, snapshot_id: str, expected_sha256: str) -> dict[str, Any]:
     with RESTORE_STATE_LOCK:
         preflight = restore_preflight(session, snapshot_id)
+        if not expected_sha256 or preflight["backup"]["sha256"] != expected_sha256:
+            raise ServiceError(409, "Backup changed after preflight", "backup.snapshot_changed")
         if not preflight["ok"]:
             raise ServiceError(
                 409,
@@ -621,18 +692,32 @@ def get_database_restore_status() -> dict[str, Any]:
 
 
 def _remove_database_sidecars(database_path: Path) -> None:
-    for suffix in ("-wal", "-shm"):
+    for suffix in ("-wal", "-shm", "-journal"):
         database_path.with_name(database_path.name + suffix).unlink(missing_ok=True)
 
 
-def _replace_database_from_snapshot(snapshot_path: Path) -> None:
-    stage_path = db.DB_PATH.with_name("database.restore-stage.sqlite")
-    stage_path.unlink(missing_ok=True)
-    stage_path.with_suffix(stage_path.suffix + ".tmp").unlink(missing_ok=True)
-    db._verified_sqlite_backup(snapshot_path, stage_path)
-    db.engine.dispose()
-    _remove_database_sidecars(db.DB_PATH)
-    stage_path.replace(db.DB_PATH)
+def _replace_database_from_snapshot(
+    snapshot_path: Path, *, expected_hash: str, restore: bool = False
+) -> None:
+    # SQLite backup() would incorporate WAL pages outside the approved digest.
+    if _has_unsealed_changes(snapshot_path):
+        raise RuntimeError("Backup has unmerged database changes")
+    stage = tempfile.NamedTemporaryFile(dir=db.DB_PATH.parent, suffix=".sqlite", delete=False)
+    stage_path = Path(stage.name)
+    try:
+        with stage, snapshot_path.open("rb") as source:
+            shutil.copyfileobj(source, stage)
+        if _has_unsealed_changes(snapshot_path):
+            raise RuntimeError("Backup changed during restore")
+        _validate_restore_source(stage_path, expected_hash)
+        if restore:
+            _stop_restored_work(stage_path)
+        db.engine.dispose()
+        _remove_database_sidecars(db.DB_PATH)
+        stage_path.replace(db.DB_PATH)
+    finally:
+        _remove_database_sidecars(stage_path)
+        stage_path.unlink(missing_ok=True)
 
 
 def _record_restore_result(
@@ -660,11 +745,11 @@ def _save_restore_phase(request: dict[str, Any], phase: str) -> None:
 
 
 def _validate_restore_source(path: Path, expected_hash: str | None) -> None:
+    if not expected_hash or _sha256(path) != expected_hash:
+        raise RuntimeError("Restore backup changed after preflight")
     error = _integrity_error(path)
     if error:
         raise RuntimeError(f"Restore backup validation failed: {error}")
-    if not expected_hash or _sha256(path) != expected_hash:
-        raise RuntimeError("Restore backup changed after preflight")
     error = _compatibility_error(*_schema_state(path))
     if error:
         raise RuntimeError(error)
@@ -681,7 +766,7 @@ def _restore_target(request: dict[str, Any], safety_path: Path) -> Path:
 def _rollback_restore(request: dict[str, Any], safety_path: Path) -> None:
     try:
         _validate_restore_source(safety_path, request["safety_sha256"])
-        _replace_database_from_snapshot(safety_path)
+        _replace_database_from_snapshot(safety_path, expected_hash=request["safety_sha256"])
         db.create_db_and_tables()
     except Exception as error:
         _record_restore_result(status="rollback_failed", request=request, error=str(error))
@@ -693,15 +778,9 @@ def _rollback_restore(request: dict[str, Any], safety_path: Path) -> None:
 
 def initialize_database_with_pending_restore() -> None:
     """Apply a scheduled restore before normal connections and roll back on failure."""
-    try:
-        request = _read_json(PENDING_RESTORE_PATH)
-    except RuntimeError as error:
-        logger.exception("Invalid pending database restore request")
-        PENDING_RESTORE_PATH.unlink(missing_ok=True)
-        _record_restore_result(status="failed", request={}, error=str(error))
-        db.create_db_and_tables()
-        return
-
+    # A read failure can occur on either side of the switch. Keep the intent and
+    # both databases intact, and let startup fail before any workers can run.
+    request = _read_json(PENDING_RESTORE_PATH)
     if request is None:
         db.create_db_and_tables()
         return
@@ -713,17 +792,26 @@ def initialize_database_with_pending_restore() -> None:
     # Older v1 requests recorded only the refresh timestamp before switching.
     # Never copy a possibly restored live database over that recovery point.
     phase = request.get("phase", "prepared" if request.get("safety_refreshed_at") else "pending")
+    if request.get("schema_version") != 1 or phase not in {
+        "pending", "prepared", "switched", "rollback",
+    }:
+        raise RuntimeError("Unsupported pending restore request")
+    if phase == "pending" and db._database_schema_version(db.DB_PATH) is None:
+        raise RuntimeError("Cannot refresh the safety snapshot without a live database")
     try:
-        if request.get("schema_version") != 1 or phase not in {
-            "pending", "prepared", "switched", "rollback",
-        }:
-            raise RuntimeError("Unsupported pending restore request")
         safety_path = _snapshot_path(str(request.get("safety_snapshot_id") or ""))
         if phase == "pending":
             snapshot_path = _restore_target(request, safety_path)
+            # The scheduled safety copy is already on disk. Allow for its replacement
+            # and for staging the target even if the live library has grown since then.
+            live_size = _snapshot_bytes(db.DB_PATH)
+            growth = max(0, live_size - safety_path.stat().st_size)
+            needed = max(live_size, growth + snapshot_path.stat().st_size) + MIN_RESTORE_FREE_SPACE
+            if shutil.disk_usage(BACKUPS_DIR).free < needed:
+                raise RuntimeError("Not enough space to refresh the restore safety copy")
             # Include edits committed between scheduling and the actual restart.
             db._verified_sqlite_backup(db.DB_PATH, safety_path)
-            _, safety = _validated_snapshot(safety_path.name)
+            _, safety = _validated_snapshot(safety_path.name, refreshed_safety=True)
             if not safety["restore_compatible"]:
                 raise RuntimeError("Restore safety snapshot is invalid")
             request["safety_sha256"] = safety["sha256"]
@@ -747,13 +835,14 @@ def initialize_database_with_pending_restore() -> None:
         _rollback_restore(request, safety_path)
         return
     try:
-        if phase == "prepared":
-            # The previous process may have stopped on either side of replace().
-            # Check the target again and fall back to the verified recovery copy.
+        # No workers or user writes are admitted until the request is removed.
+        # Rebuild interrupted switches from the verified source, never a blank DB.
+        if phase in {"prepared", "switched"}:
             snapshot_path = _restore_target(request, safety_path)
-        if phase != "switched":
-            _replace_database_from_snapshot(snapshot_path)
-            _save_restore_phase(request, "switched")
+        _replace_database_from_snapshot(snapshot_path, expected_hash=request["snapshot_sha256"], restore=True)
+        _save_restore_phase(request, "switched")
+        if db._database_schema_version(db.DB_PATH) != db.CURRENT_SCHEMA_VERSION:
+            raise RuntimeError("Restored database is missing or invalid")
         db.create_db_and_tables()
     except Exception as error:
         logger.exception("Database replacement or initialization failed; rolling back")

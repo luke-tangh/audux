@@ -10,10 +10,10 @@ from app.asr_config import (
     build_asr_task_payload,
     get_external_asr_api_key,
     normalize_asr_task_config,
-    parse_task_input_payload,
     resolve_asr_task_config,
 )
 from app.models import Setting
+from app.services.task_state import parse_task_json, parse_task_payload
 
 
 @pytest.fixture
@@ -200,9 +200,15 @@ class TestASRConfig:
         with pytest.raises(ValueError, match="Unsupported ASR provider"):
             normalize_asr_task_config({"provider": "unknown"})
 
+    def test_json_rows_can_be_lists_but_task_payloads_must_be_objects(self):
+        assert parse_task_json("[1]", []) == [1]
+        assert parse_task_json("invalid", []) == []
+        assert parse_task_payload("[1]") == {}
+        assert parse_task_payload('{"attempt":2}') == {"attempt": 2}
+
     @pytest.mark.parametrize("payload", ["not-json", "[]", None])
     def test_invalid_task_payload_is_treated_as_empty(self, payload: str | None):
-        assert parse_task_input_payload(payload) == {}
+        assert parse_task_payload(payload) == {}
 
     def test_task_snapshot_excludes_secret_and_preserves_provider_config(
         self,

@@ -18,6 +18,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
             f"/audio-items/{audio_id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(audio_id),
                 "full_text": text,
                 "source_type": "manual",
                 "segments": [
@@ -87,6 +88,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
                 f"/audio-items/{audio.id}/transcript",
                 headers=headers,
                 json={
+                    **self.transcript_target(audio.id),
                     "full_text": "segment " * 5,
                     "source_type": "manual",
                     "segments": [
@@ -145,7 +147,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         created = self.client.post(
             "/agent/conversations",
             headers=self.auth_headers(include_client=True),
-            json={"title": "限定问答", "scope": {"kind": "audio", "audio_id": audio.id}},
+            json={"title": "限定问答", **self.conversation_params({"kind": "audio", "audio_id": audio.id})},
         )
         assert created.status_code == 200, created.text
         conversation = created.json()
@@ -154,7 +156,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         started = self.client.post(
             f"/agent/conversations/{conversation['id']}/runs",
             headers=self.auth_headers(include_client=True),
-            json={"content": "转写里说了什么？"},
+            json={"expected_scope_revision": conversation["scope_revision"], "content": "转写里说了什么？"},
         )
         assert started.status_code == 200, started.text
         run_id = started.json()["id"]
@@ -162,7 +164,9 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         with Session(self.engine) as session:
             run = session.get(AgentRun, run_id)
             assert run is not None
-            assert run.allowed_audio_ids_json == f"[{audio.id}]"
+            from app.modules.agent.scope import current_scope
+
+            assert current_scope(session, run.id) == {audio.id}
 
         canceled = self.client.post(
             f"/agent/runs/{run_id}/cancel",
@@ -174,6 +178,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/agent/conversations/{conversation['id']}",
+            json=self.deletion_params(f"/agent/conversations/{conversation['id']}"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
@@ -191,12 +196,12 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         conversation = self.client.post(
             "/agent/conversations",
             headers=self.auth_headers(include_client=True),
-            json={"scope": {"kind": "audio", "audio_id": audio.id}},
+            json={**self.conversation_params({"kind": "audio", "audio_id": audio.id})},
         ).json()
         run = self.client.post(
             f"/agent/conversations/{conversation['id']}/runs",
             headers=self.auth_headers(include_client=True),
-            json={"content": "memory"},
+            json={"expected_scope_revision": conversation["scope_revision"], "content": "memory"},
         ).json()
 
         async def capabilities(*args, **kwargs):
@@ -250,6 +255,7 @@ class TestV07RetrievalAgentApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{audio.id}/transcript",
+            json=self.deletion_params(f"/audio-items/{audio.id}/transcript"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text

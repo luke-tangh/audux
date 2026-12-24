@@ -1,4 +1,6 @@
 import hashlib
+import os
+import platform
 import ssl
 from pathlib import Path
 
@@ -26,8 +28,8 @@ class TestBuildBackend:
             build_support.validate_ca_bundle(bundle)
 
     def test_target_triple_rejects_intel_macos(self, monkeypatch):
-        monkeypatch.setattr(build_support.platform, "system", lambda: "Darwin")
-        monkeypatch.setattr(build_support.platform, "machine", lambda: "x86_64")
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(platform, "machine", lambda: "x86_64")
 
         with pytest.raises(RuntimeError, match="Apple Silicon only"):
             target_triple()
@@ -41,13 +43,10 @@ class TestBuildBackend:
             if argument == "--collect-submodules"
         }
         assert "app" in collected_modules
-        assert any(
-            value.endswith(f"{build_support.os.pathsep}app/assets")
-            for value in command
-        )
+        assert any(value.endswith(f"{os.pathsep}app/assets") for value in command)
         assert any(
             value.endswith(
-                f"ThirdPartyNotices.txt{build_support.os.pathsep}app/assets/onnxruntime"
+                f"ThirdPartyNotices.txt{os.pathsep}app/assets/onnxruntime"
             )
             for value in command
         )
@@ -72,9 +71,7 @@ class TestBuildBackend:
             release_notices=notices,
         )
 
-        assert (
-            f"{notices}{build_support.os.pathsep}app/assets/licenses" in command
-        )
+        assert f"{notices}{os.pathsep}app/assets/licenses" in command
 
     def test_browser_lite_embeds_frontend_and_excludes_asr(self):
         command = build_browser_lite.build_command("audux-lite")
@@ -82,7 +79,7 @@ class TestBuildBackend:
         assert "--onefile" in command
         add_data_index = command.index("--add-data")
         assert command[add_data_index + 1].endswith(
-            f"{build_browser_lite.os.pathsep}browser_frontend"
+            f"{os.pathsep}browser_frontend"
         )
         excluded_modules = {
             command[index + 1]
@@ -97,7 +94,7 @@ class TestBuildBackend:
             ("Windows", "icon.ico"),
             ("Darwin", "icon.icns"),
         ]:
-            monkeypatch.setattr(build_browser_lite.platform, "system", lambda: system)
+            monkeypatch.setattr(platform, "system", lambda: system)
             command = build_browser_lite.build_command("audux-lite")
 
             icon_index = command.index("--icon")
@@ -106,7 +103,7 @@ class TestBuildBackend:
             )
 
     def test_browser_lite_skips_embedded_icon_on_linux(self, monkeypatch):
-        monkeypatch.setattr(build_browser_lite.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(platform, "system", lambda: "Linux")
         command = build_browser_lite.build_command("audux-lite")
 
         assert "--icon" not in command

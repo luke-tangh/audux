@@ -3,6 +3,7 @@ from sqlmodel import Session
 
 from ..db import get_session
 from ..modules.transcript.admission import preview_upload
+from ..schemas import UploadPreviewRequest
 from ..response_schemas import AsrUploadPreview, ExternalPreprocessingResponse, AsrProbeResponse
 from ..services import external_asr_service, asr_probe_service
 
@@ -15,9 +16,9 @@ def get_external_preprocessing_status():
     return external_asr_service.get_preprocessing_status()
 
 
-@router.get("/preview", response_model=AsrUploadPreview)
-def preview_asr(task_id: int | None = None, session: Session = Depends(get_session)):
-    return preview_upload(session, task_id)
+@router.post("/preview", response_model=AsrUploadPreview)
+def preview_asr(payload: UploadPreviewRequest, session: Session = Depends(get_session)):
+    return preview_upload(session, payload)
 
 
 @router.post("/probe", response_model=AsrProbeResponse)
