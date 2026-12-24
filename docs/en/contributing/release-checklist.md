@@ -5,8 +5,9 @@
 [Development and contribution](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/contributing/release-checklist.md)
 
-> Manual workflow runs validate a candidate but do not create a public GitHub Release. Push a
-> stable tag matching `VERSION` only after all three-platform evidence has been retained.
+> Manual runs produce internal artifacts only. Publication requires two successful
+> three-platform builds on the same `main` commit. Manual acceptance and endurance testing
+> are optional and require no reporting.
 
 The unreleased development branch uses database schema v11, archive format v5. Tests use temporary media and
 data directories—never the only copy of real user data.
@@ -32,8 +33,7 @@ to its documentation home and the other language for that version. Record the re
 `main` SHA. Run **Internal Builds and Lite Release** twice from **that same main commit**.
 
 1. Use `signed_preflight=false` for the unsigned run. A topic-branch run is only exploratory.
-2. Use `signed_preflight=true` for the attested candidate. Save both numeric Actions IDs.
-   Download the candidate within 14 days. Neither run publishes.
+2. Use `signed_preflight=true` for the attested candidate. Artifacts are retained for 14 days.
 
 Require exactly four files, one `audux-lite-<target>.zip` each for Linux x64, Windows x64 and
 macOS Apple Silicon, plus `SHA256SUMS`. Set `candidate_dir` to the directory containing only
@@ -52,9 +52,31 @@ Each ZIP must contain only its executable, `LICENSE` and `THIRD_PARTY_NOTICES.tx
 For an offline checksum-only check use `python3 backend/release_artifacts.py checksums --input "$candidate_dir"`.
 Full verification is required before publication.
 
-## 3. Clean-install smoke tests
+## 3. Publication
 
-On every supported platform:
+The tag workflow finds two successful manual runs by repository, workflow, `main` branch
+and the full commit SHA targeted by the tag. Each run must complete all three platform
+builds. The attested run must also assemble and verify the candidate. To check before
+tagging, run this command from the repository root with an authenticated GitHub CLI.
+
+```bash
+GITHUB_REPOSITORY=luke-tangh/audux GITHUB_SHA="$release_sha" python3 backend/verify_release_builds.py
+```
+
+1. Run any missing build mode on the intended `main` commit. If the release targets a
+   different commit, repeat both modes for that commit.
+2. Only the designated tag maintainer should create a stable `v2.<minor>.<patch>` matching
+   `VERSION` on the qualifying commit in `main` history. The tag workflow runs the quality
+   checks, verifies both runs, then rebuilds and verifies all three platform packages.
+3. The workflow creates a draft, downloads its files, checks them against the verified
+   `SHA256SUMS` and publishes on success. After publication you can download the four files
+   into a fresh directory and repeat section 2 to retain a verification record.
+   See the [compatibility contract](../reference/compatibility.md).
+
+## 4. Optional clean-install smoke tests
+
+Choose manual tests in sections 4–7 according to risk. The Linux build still runs the
+automated recovery rehearsal in section 5.
 
 - Install and reach backend ready within 60 seconds on first launch.
 - Add a temporary library; scan, play, edit metadata, and search.
@@ -90,7 +112,7 @@ On every supported platform:
 - `Ctrl+C` or terminal close stops the backend and releases the port.
 - Check startup without an ASR service and after upgrading from a local component.
 
-## 4. Backup, restore, and rollback smoke tests
+## 5. Backup, restore, and rollback smoke tests
 
 The Linux build runs this rehearsal automatically. To repeat it from a checkout with full Git
 history, run the following command from the repository root. You can substitute the executable
@@ -106,7 +128,7 @@ and leaves each library usable by its original application. In a separate v11 di
 edits metadata, restarts, restores a manual snapshot and checks search, media, the safety
 snapshot and SQLite integrity.
 
-Using temporary schema-v11 data:
+Use temporary schema-v11 data for any additional manual checks.
 
 - A manual backup returns `ok` from `PRAGMA quick_check`.
 - Audio, tags, playlists, transcripts, task history, settings, and search remain readable.
@@ -121,7 +143,7 @@ Using temporary schema-v11 data:
 - Verify that v6, v7, v8, v9 and v10 databases and snapshots and v1, v2, v3 and v4 archives are rejected unchanged.
   Test rollback using the original build and its separate directory.
 
-## 5. Backend lifecycle and providers
+## 6. Optional backend lifecycle and provider tests
 
 - Occupy `8765`. Lite must choose another loopback port and release it on exit.
 - Verify unconfigured startup and that old local jobs never upload on restore or retry.
@@ -136,7 +158,7 @@ Using temporary schema-v11 data:
   model/runtime when offline.
 - Non-loopback ASR and LLM endpoints retain privacy warnings and explicit consent.
 
-## 6. Archive, diagnostics, and long-running gates
+## 7. Optional archive, diagnostics and endurance tests
 
 - Verify archive manifest, hashes and counts. Check that provider settings, the token file,
   absolute media fields and logs are omitted and synthetic free text survives. Test the 64 MiB
@@ -147,26 +169,7 @@ Using temporary schema-v11 data:
   conflicts all fail before transactional writes.
 - A diagnostic bundle contains only allowlisted settings, versions, platform, task summaries, and
   integrity results—not full transcripts, logs, credentials, tokens, or user paths.
-- Run Lite and MCP for at least eight hours while testing suspend/resume, port
+- For an endurance run, keep Lite and MCP running while testing suspend/resume, port
   conflicts, provider disconnects, 1,000+ item search, cancellation, agent recovery, and normal
   exit. Record peak memory, orphan processes, failed tasks, and recovery results.
 - Build and smoke-test Lite and MCP on Linux, Windows and macOS. Check packages for debug placeholders.
-
-## 7. Record acceptance and publish
-
-1. On the same `main` SHA, run **Record Lite release evidence**. Supply the internal and attested
-   run IDs. For Linux x64, Windows x64 and macOS arm64 each enter five comma-separated integers
-   in order, without spaces. Use Lite minutes, MCP minutes, peak MiB, orphan processes and failed
-   tasks. Each runtime must reach 480 minutes, peak memory must be positive and no orphan may
-   remain. Include induced failures in the count. Resolve unexpected failures before confirming
-   the checklist, including recovery and smoke tests, on all three platforms.
-2. Review the Actions summary and retain its run link. The workflow verifies the build jobs,
-   commit and reported thresholds. The measurements and recovery confirmation are manual.
-   If `main` changes before recording, repeat the rehearsals and acceptance for the new commit.
-3. Only the designated tag maintainer should create the stable `v2.<minor>.<patch>` matching
-   `VERSION` on the accepted commit in `main` history. The tag workflow requires a successful
-   evidence run for that SHA before building the candidate. It rebuilds and verifies the assets, creates a
-   draft, then checks the downloaded files against the verified `SHA256SUMS` before publishing.
-4. Download the four public files into a fresh directory. Repeat section 2’s full verification
-   command with that directory, then check notices and startup on all targets. Preserve the
-   release record and follow the [compatibility contract](../reference/compatibility.md).

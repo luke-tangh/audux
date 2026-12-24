@@ -212,8 +212,9 @@ Run `git diff --check`. Keep `frontend/node_modules/`, `frontend/dist-lite/` and
    Use `--delete` only for branches you intend to remove.
 
 For a new version, follow the [release checklist](release-checklist.md). Merging a PR does
-not publish a release. After Squash, run both manual builds and record three-platform
-acceptance on the same `main` commit before tagging. Topic builds cannot qualify.
+not publish a release. After Squash, run the unsigned and attested builds on the same
+`main` commit before tagging. The tag workflow checks both runs automatically. Topic
+builds cannot qualify. Manual acceptance and endurance testing are optional.
 
 ## Working with the new storage and API contracts
 
