@@ -75,9 +75,8 @@ class TestScannerHashing:
 
     def test_iter_audio_candidates_reports_incomplete_enumeration(self):
         class BrokenRoot:
-            def rglob(self, pattern: str):
-                assert pattern == "*"
-                yield self.root / "audio.mp3"
+            def walk(self, *, on_error):
+                yield self.root, [], ["audio.mp3"]
                 raise OSError("directory became unavailable")
 
             root = self.root
@@ -148,7 +147,7 @@ class TestScannerMetadataAndCovers:
 
         assert set(metadata.values()) == {None}
 
-    def test_extract_embedded_cover_replaces_old_managed_cover(
+    def test_extract_embedded_cover_stages_without_deleting_current_cover(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -169,13 +168,14 @@ class TestScannerMetadataAndCovers:
         monkeypatch.setattr(media_probe, "MutagenFile", lambda path: Audio())
 
         extracted = media_probe.extract_embedded_cover(tmp_path / "audio.mp3", 7)
-        expected_path = cover_dir / "audio_7.png"
+        expected_path = Path(extracted["cover_path"])
+        assert expected_path.parent == cover_dir and expected_path.suffix == ".png"
         assert extracted == {
             "cover_path": str(expected_path),
             "cover_source": "embedded",
         }
         assert expected_path.read_bytes() == b"new-png-cover"
-        assert not old_cover.exists()
+        assert old_cover.read_bytes() == b"old"
 
     def test_cover_storage_rejects_empty_and_oversized_data(
         self,

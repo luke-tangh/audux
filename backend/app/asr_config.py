@@ -1,9 +1,8 @@
-import json
 from urllib.parse import urlparse
 
 from sqlmodel import Session
 
-from .models import Setting
+from .settings_reader import ProviderSettings, get_setting
 from .services.transcript_format_service import parse_case_glossary
 
 
@@ -32,13 +31,12 @@ Dr
 """
 
 
-def _get_setting(session: Session, key: str, default: str = "") -> str:
-    row = session.get(Setting, key)
-    return row.value if row else default
+def _get_setting(session: Session | ProviderSettings, key: str, default: str = "") -> str:
+    return get_setting(session, key, default) or ""
 
 
 def _get_positive_int_setting(
-    session: Session,
+    session: Session | ProviderSettings,
     key: str,
     default: int,
 ) -> int:
@@ -187,7 +185,7 @@ def normalize_asr_task_config(config: dict) -> dict:
     }
 
 
-def build_asr_task_config(session: Session) -> dict:
+def build_asr_task_config(session: Session | ProviderSettings) -> dict:
     provider = _get_setting(session, "asr.provider").strip().lower()
     if provider != ASR_PROVIDER_EXTERNAL:
         raise ValueError(
@@ -257,20 +255,8 @@ def build_asr_task_config(session: Session) -> dict:
     return normalize_asr_task_config(config)
 
 
-def build_asr_task_payload(session: Session) -> dict:
+def build_asr_task_payload(session: Session | ProviderSettings) -> dict:
     return {"asr": build_asr_task_config(session)}
-
-
-def parse_task_input_payload(value: str | None) -> dict:
-    if not value:
-        return {}
-
-    try:
-        payload = json.loads(value)
-    except Exception:
-        return {}
-
-    return payload if isinstance(payload, dict) else {}
 
 
 def resolve_asr_task_config(input_payload: dict) -> dict:
@@ -280,12 +266,12 @@ def resolve_asr_task_config(input_payload: dict) -> dict:
     return normalize_asr_task_config(config)
 
 
-def get_external_asr_api_key(session: Session) -> str:
+def get_external_asr_api_key(session: Session | ProviderSettings) -> str:
     # Secrets are intentionally not copied into AITask.input_payload.
     return _get_setting(session, "asr.external.api_key")
 
 
-def check_asr_destination(session: Session, endpoint: str) -> None:
+def check_asr_destination(session: Session | ProviderSettings, endpoint: str) -> None:
     """Do not reuse consent or the current key for a different queued endpoint."""
     if (
         _get_setting(session, "asr.provider").strip().lower() != ASR_PROVIDER_EXTERNAL

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from sqlalchemy import tuple_
 from sqlmodel import Session, select
 
+from ..db import id_values
+from ..modules.library.portable import is_archive_root
 from ..models import (
     AudioItem,
     LibraryRoot,
@@ -15,7 +17,8 @@ from ..models import (
     TranscriptSegment,
 )
 from ..schemas import AgentScope
-from ..modules.retrieval.candidates import ranked_candidates
+from ..modules.retrieval.indexes import metadata_digest
+from ..modules.retrieval.candidates import evidence_text, ranked_candidates
 from .audio_query import build_audio_items_stmt
 from .errors import ServiceError
 from .saved_view_service import audio_query_kwargs, decode_saved_view_query
@@ -47,13 +50,30 @@ def _ids_from_stmt(session: Session, stmt) -> frozenset[int]:
 
 
 def _query_scope_ids(session: Session, query) -> frozenset[int]:
-    kwargs = audio_query_kwargs(session, query)
+    kwargs = audio_query_kwargs(session, query, for_execution=True)
     kwargs.pop("sort", None)
     stmt = build_audio_items_stmt(session=session, **kwargs)
     return _ids_from_stmt(session, stmt)
 
 
-def resolve_scope(session: Session, scope: AgentScope) -> ResolvedScope:
+def explicit_titles(session: Session, scopes: list[AgentScope]) -> dict[int, str]:
+    ids = set()
+    for scope in scopes:
+        if scope.kind == "audio":
+            ids.add(scope.audio_id)
+        elif scope.kind == "selection":
+            ids.update(scope.audio_ids)
+    if not ids:
+        return {}
+    rows = session.exec(select(
+        AudioItem.id, AudioItem.title_user, AudioItem.title_original, AudioItem.file_name
+    ).where(AudioItem.id.in_(id_values(ids))))
+    return {aid: user or original or name for aid, user, original, name in rows}
+
+
+def resolve_scope(
+    session: Session, scope: AgentScope, *, titles: dict[int, str] | None = None
+) -> ResolvedScope:
     if scope.kind == "library":
         return ResolvedScope(
             scope=scope,
@@ -61,18 +81,16 @@ def resolve_scope(session: Session, scope: AgentScope) -> ResolvedScope:
             label="整个资料库",
         )
 
-    if scope.kind == "audio":
-        audio = session.get(AudioItem, scope.audio_id)
-        if not audio:
-            raise ServiceError(404, "Audio not found", "agent.scope_not_found")
-        return ResolvedScope(scope, frozenset({int(audio.id)}), audio.title_user or audio.title_original or audio.file_name)
-
-    if scope.kind == "selection":
-        unique_ids = list(dict.fromkeys(scope.audio_ids))
-        existing = session.exec(select(AudioItem.id).where(AudioItem.id.in_(unique_ids))).all()
-        if len(existing) != len(unique_ids):
+    if scope.kind in {"audio", "selection"}:
+        titles = explicit_titles(session, [scope]) if titles is None else titles
+        if scope.kind == "audio":
+            if scope.audio_id not in titles:
+                raise ServiceError(404, "Audio not found", "agent.scope_not_found")
+            return ResolvedScope(scope, frozenset({scope.audio_id}), titles[scope.audio_id])
+        ids = frozenset(scope.audio_ids)
+        if not ids <= titles.keys():
             raise ServiceError(404, "One or more selected audio items were not found", "agent.scope_not_found")
-        return ResolvedScope(scope, frozenset(int(value) for value in existing), f"已选 {len(existing)} 条音频")
+        return ResolvedScope(scope, ids, f"已选 {len(ids)} 条音频")
 
     if scope.kind == "tag":
         tag = session.get(Tag, scope.tag_id)
@@ -88,6 +106,8 @@ def resolve_scope(session: Session, scope: AgentScope) -> ResolvedScope:
         root = session.get(LibraryRoot, scope.library_root_id)
         if not root:
             raise ServiceError(404, "Library root not found", "agent.scope_not_found")
+        if is_archive_root(root.path):
+            raise ServiceError(409, "Map the imported folder first", "library.unmapped")
         ids = _ids_from_stmt(
             session,
             build_audio_items_stmt(session=session, library_root_id=int(root.id)),
@@ -174,7 +194,6 @@ def search_resolved_segments(
     scope = resolved.scope
     limit = max(1, min(limit, 100))
     rows = ranked_candidates(session, resolved.audio_ids, normalized, limit)
-    tokens = [part.casefold() for part in normalized.split()]
     items: list[dict] = []
     seen: set[tuple[int, int]] = set()
     for row in rows:
@@ -185,18 +204,15 @@ def search_resolved_segments(
             field: str(row[field] or "")
             for field in ("title", "author", "description", "tags", "transcript")
         }
-        matched_fields = [
-            field for field, value in field_values.items()
-            if all(token in value.casefold() for token in tokens)
-        ] or ["transcript"]
+        matched_fields = row["matched_fields"]
         metadata_hit = any(field != "transcript" for field in matched_fields)
         result_key = (audio_id, 0 if metadata_hit else segment_id)
         if audio_id not in resolved.audio_ids or result_key in seen:
             continue
-        evidence = " · ".join(
-            field_values[field] for field in matched_fields if field_values[field]
-        )
         transcript_evidence = "transcript" in matched_fields
+        # The prompt always labels evidence with the effective title, even for segment-only hits.
+        evidence_fields = list(dict.fromkeys([*matched_fields, "title"]))
+        field_values["title"] = row["audio_title"]
         items.append(
             {
                 "scope": scope_payload(scope),
@@ -208,7 +224,9 @@ def search_resolved_segments(
                 "start_seconds": float(row["start_seconds"] or 0) if transcript_evidence else 0.0,
                 "end_seconds": float(row["end_seconds"] or 0) if transcript_evidence else 0.0,
                 "matched_fields": matched_fields,
-                "text": evidence[:4000],
+                "evidence_fields": evidence_fields,
+                "metadata_digest": metadata_digest(field_values, evidence_fields),
+                "text": evidence_text(row),
                 "context_before": "",
                 "context_after": "",
                 "score": float(-row["score"]) if row["score"] is not None else 0.0,

@@ -8,7 +8,7 @@ from sqlalchemy import event
 from sqlmodel import Session, create_engine
 
 
-from app import db, local_security, tasks
+from app import db, local_security
 from app.db import get_session
 from app.main import app
 from app.models import AudioItem, LibraryRoot, Setting
@@ -84,7 +84,6 @@ class ApiIntegrationTest:
                 "AUDUX_TOKEN_FILE",
                 self.root_path / "local_api_token",
             )
-            monkeypatch.setattr(tasks, "engine", self.engine)
 
             # The test transport already owns an event loop. Running synchronous
             # endpoints inline avoids an extra worker thread without changing route,
@@ -181,6 +180,67 @@ class ApiIntegrationTest:
             session.refresh(setting)
             return setting
 
+    def transcript_target(self, audio_id: int) -> dict:
+        from app.modules.transcript.revisions import _current_transcript
+
+        with Session(self.engine) as session:
+            current = _current_transcript(session, audio_id)
+            return {
+                "media_version": session.get(AudioItem, audio_id).media_version,
+                "expected_revision_id": current.id if current else None,
+            }
+
+    def result_revision(self, **filters) -> str:
+        from app.services.audio_query import build_audio_items_stmt, result_identity
+
+        with Session(self.engine) as session:
+            return result_identity(session, build_audio_items_stmt(session, **filters), filters)[1]
+
+    def review_params(self, run_id=None, *, proposal_id=None):
+        from app.models import OrganizationProposal
+        from app.services.organization_run_service import review_revision
+
+        with Session(self.engine) as session:
+            if proposal_id is not None:
+                run_id = session.get(OrganizationProposal, proposal_id).run_id
+            return {"expected_review_revision": review_revision(session, run_id)}
+
+    def conversation_params(self, scope: dict) -> dict:
+        response = self.client.post("/agent/scope-preview", json=scope, headers=self.auth_headers(include_client=True))
+        assert response.status_code == 200
+        return {"scope": scope, "expected_scope_revision": response.json()["scope_revision"]}
+
+    def deletion_params(self, path: str) -> dict:
+        preview = self.client.get(f"{path}/deletion-preview", headers=self.auth_headers()).json()
+        result = {"expected_revision": preview["revision"]}
+        if "expected_revision_id" in preview:
+            result["expected_revision_id"] = preview["expected_revision_id"]
+        if "media_version" in preview:
+            result["media_version"] = preview["media_version"]
+        return result
+
+    def media_params(self, audio_id: int) -> dict:
+        with Session(self.engine) as session:
+            return {"media_version": session.get(AudioItem, audio_id).media_version}
+
+    def cover_params(self, audio_id: int) -> dict:
+        from app.modules.library.media import cover_revision
+        with Session(self.engine) as session:
+            item = session.get(AudioItem, audio_id)
+            return {"media_version": item.media_version, "expected_cover_revision": cover_revision(item.cover_path)}
+
+    def location_params(self, audio_id: int) -> dict:
+        with Session(self.engine) as session:
+            item = session.get(AudioItem, audio_id)
+            return {"media_version": item.media_version, "expected_file_path": item.file_path}
+
+    def upload_params(self, **params):
+        if "audio_id" in params:
+            params.update(self.media_params(params["audio_id"]))
+        preview = self.client.post("/asr/preview", headers=self.auth_headers(include_client=True), json=params)
+        assert preview.status_code == 200
+        return {"fingerprint": preview.json()["fingerprint"]}
+
     def put_setting(self, key: str, value: str):
         return self.client.put(
             "/settings",
@@ -190,3 +250,16 @@ class ApiIntegrationTest:
                 "value": value,
             },
         )
+
+
+def confirmed_organization(session, payload):
+    from app.services import organization_run_service as runs
+
+    return payload.model_copy(update={"preview_fingerprint": runs.preview_run(session, payload)["fingerprint"]})
+
+
+def confirmed_conversation(session, scope=None):
+    from app.schemas import AgentConversationCreate, AgentScope
+    from app.services.agent_service import preview_scope
+    scope = scope or AgentScope()
+    return AgentConversationCreate(scope=scope, expected_scope_revision=preview_scope(session, scope)["scope_revision"])

@@ -86,7 +86,8 @@ export default function MaintenanceSettingsTab({
     try {
       const result = await api.executePortableArchiveImport(importReport.archive_id, importReport.fingerprint);
       setImportReport(null);
-      notify?.(t("settings.archive.imported", { count: result.missing_audio }), "success");
+      notify?.(t(result.cleanup_pending ? "settings.archive.cleanupPending" : "settings.archive.imported",
+        { count: result.missing_audio }), result.cleanup_pending ? "info" : "success");
     } catch (error) {
       notify?.(error instanceof Error ? error.message : String(error), "error");
     } finally {

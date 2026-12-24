@@ -30,6 +30,7 @@ type TranscriptTabProps = {
     expectedUpdatedAt: string
   ) => Promise<SaveOutcome>;
   canEdit: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 function segmentTextMap(transcript: Transcript | null): Record<number, string> {
@@ -47,7 +48,8 @@ export default function TranscriptTab({
   onJumpToSegment,
   onSaveFullTranscript,
   onSaveTranscriptSegments,
-  canEdit
+  canEdit,
+  onDirtyChange
 }: TranscriptTabProps) {
   const dialog = useDialog();
   const { t } = useTranslation();
@@ -60,9 +62,14 @@ export default function TranscriptTab({
   const [baseTranscriptId, setBaseTranscriptId] = useState<number | null>(null);
   const [baseUpdatedAt, setBaseUpdatedAt] = useState("");
   const [saving, setSaving] = useState(false);
+  const [reloadError, setReloadError] = useState(false);
   const [hasConflict, setHasConflict] = useState(false);
   const [revisions, setRevisions] = useState<TranscriptRevisionSummary[]>([]);
-  const [selectedChapterIds, setSelectedChapterIds] = useState<number[]>([]);
+  const [chapterDraft, setChapterDraft] = useState<{ id: number; text: string } | null>(null);
+  const [chapterSelection, setChapterSelection] = useState<Map<number, string>>(() => new Map());
+  const selectedChapters = (transcript?.chapters ?? []).filter(
+    row => chapterSelection.get(row.id) === row.updated_at
+  );
   const [managing, setManaging] = useState(false);
 
   function resetDraftFromTranscript(value: Transcript) {
@@ -74,6 +81,7 @@ export default function TranscriptTab({
     setBaseFullText(value.transcript.full_text);
     setBaseTranscriptId(value.transcript.id);
     setBaseUpdatedAt(value.transcript.updated_at);
+    setReloadError(false);
     setHasConflict(false);
   }
 
@@ -92,7 +100,12 @@ export default function TranscriptTab({
     (text) => !text.trim()
   );
   const fullTextChanged = fullDraft.trim() !== baseFullText;
-  const isDirty = editMode === "segments" ? segmentEdits.length > 0 : fullTextChanged;
+  const isDirty = editMode === "segments" ? segmentEdits.length > 0 : editMode === "full" && fullTextChanged;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
 
   useEffect(() => {
     if (!transcript) return;
@@ -124,10 +137,19 @@ export default function TranscriptTab({
     setEditMode(mode);
   }
 
-  function loadLatestVersion() {
-    if (!transcript) return;
-
-    resetDraftFromTranscript(transcript);
+  async function loadLatestVersion() {
+    if (saving) return;
+    setSaving(true);
+    setReloadError(false);
+    try {
+      const latest = await api.getTranscript(audioId);
+      onTranscriptChanged(latest);
+      resetDraftFromTranscript(latest);
+    } catch {
+      setReloadError(true);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function cancelEditing() {
@@ -143,6 +165,7 @@ export default function TranscriptTab({
     }
 
     setEditMode(null);
+    setReloadError(false);
     setHasConflict(false);
   }
 
@@ -191,17 +214,26 @@ export default function TranscriptTab({
     onTranscriptChanged(latest);
   }
 
+  function entryVersion(entry: { transcript_id: number; updated_at: string }) {
+    return { expected_revision_id: entry.transcript_id, expected_updated_at: entry.updated_at };
+  }
+
   async function runManagement(action: () => Promise<unknown>) {
     setManaging(true);
     try {
       await action();
       await reloadAfterManagement();
+      return true;
     } catch (error) {
+      if ((error as { status?: number }).status === 409) {
+        await reloadAfterManagement().catch(() => undefined);
+      }
       await dialog.alert({
         title: t("detail.transcript.managementFailed"),
         message: error instanceof Error ? error.message : String(error),
         tone: "warning"
       });
+      return false;
     } finally {
       setManaging(false);
     }
@@ -233,7 +265,7 @@ export default function TranscriptTab({
     const value = await dialog.prompt({
       title: t("detail.transcript.editChapter"),
       message: t("detail.transcript.chapterEditHint"),
-      defaultValue: `${chapter.title} | ${chapter.start_seconds} | ${chapter.end_seconds}`,
+      defaultValue: chapterDraft?.id === chapterId ? chapterDraft.text : `${chapter.title} | ${chapter.start_seconds} | ${chapter.end_seconds}`,
       required: true,
       validate: (input) => {
         const parts = input.split("|").map((part) => part.trim());
@@ -246,16 +278,20 @@ export default function TranscriptTab({
     });
     if (!value) return;
     const [title, start, end] = value.split("|").map((part) => part.trim());
-    await runManagement(() =>
+    const saved = await runManagement(() =>
       api.updateTranscriptChapter(audioId, chapterId, {
+        ...entryVersion(chapter),
         title,
         start_seconds: Number(start),
         end_seconds: Number(end)
       })
     );
+    setChapterDraft(saved ? null : { id: chapterId, text: value });
   }
 
   async function removeChapter(chapterId: number) {
+    const chapter = transcript?.chapters?.find(row => row.id === chapterId);
+    if (!chapter) return;
     const confirmed = await dialog.confirm({
       title: t("detail.transcript.deleteChapter"),
       message: t("detail.transcript.deleteChapterMessage"),
@@ -264,15 +300,18 @@ export default function TranscriptTab({
       destructive: true
     });
     if (!confirmed) return;
-    await runManagement(() => api.deleteTranscriptChapter(audioId, chapterId));
+    await runManagement(() => api.deleteTranscriptChapter(audioId, chapterId, entryVersion(chapter)));
   }
 
   async function mergeSelectedChapters() {
-    if (selectedChapterIds.length < 2) return;
-    await runManagement(() =>
-      api.mergeTranscriptChapters(audioId, selectedChapterIds)
+    if (!transcript || selectedChapters.length < 2) return;
+    const merged = await runManagement(() =>
+      api.mergeTranscriptChapters(audioId, {
+        expected_revision_id: transcript.transcript.id,
+        chapter_versions: Object.fromEntries(selectedChapters.map(row => [row.id, row.updated_at]))
+      })
     );
-    setSelectedChapterIds([]);
+    if (merged) setChapterSelection(new Map());
   }
 
   return (
@@ -315,7 +354,7 @@ export default function TranscriptTab({
           ) : null
         }
       >
-        {!transcript && (
+        {!transcript && !editMode && (
           <div className="transcript-empty">
             <p>{t("detail.transcript.empty")}</p>
             <Button variant="filled" onClick={onTranscribe}>
@@ -324,7 +363,7 @@ export default function TranscriptTab({
           </div>
         )}
 
-        {transcript && editMode && (
+        {editMode && (
           <div className="transcript-editor">
             <div
               className={`transcript-edit-status ${isDirty ? "dirty" : ""} ${hasConflict ? "conflict" : ""}`}
@@ -334,12 +373,14 @@ export default function TranscriptTab({
               {!canEdit && <span>{t("detail.transcript.activeTask")}</span>}
             </div>
 
-            {hasConflict && (
+            {!transcript && <p role="alert">{t("detail.transcript.retired")}</p>}
+            {hasConflict && transcript && (
               <div className="transcript-conflict" role="alert">
                 <p>
                   {t("detail.transcript.conflictMessage")}
                 </p>
-                <Button variant="outlined" size="sm" onClick={loadLatestVersion}>
+                {reloadError && <p>{t("detail.transcript.reloadFailed")}</p>}
+                <Button variant="outlined" size="sm" disabled={saving} onClick={loadLatestVersion}>
                   {t("detail.transcript.loadLatest")}
                 </Button>
               </div>
@@ -353,6 +394,7 @@ export default function TranscriptTab({
                       preserveChildren
                       type="button"
                       aria-label={t("detail.transcript.playFrom", { time: formatDuration(segment.start_seconds) })}
+                      disabled={!transcript || hasConflict}
                       onClick={() => onJumpToSegment(segment.start_seconds)}
                     >
                       {formatDuration(segment.start_seconds)}
@@ -362,7 +404,7 @@ export default function TranscriptTab({
                       value={segmentDrafts[segment.id] ?? segment.text}
                       rows={3}
                       wide
-                      disabled={saving || !canEdit || hasConflict}
+                      disabled={saving || (!!transcript && !canEdit)} readOnly={!transcript || hasConflict}
                       errorText={
                         !(segmentDrafts[segment.id] ?? segment.text).trim()
                           ? t("detail.transcript.segmentRequired")
@@ -386,9 +428,9 @@ export default function TranscriptTab({
                 value={fullDraft}
                 rows={18}
                 wide
-                disabled={saving || !canEdit || hasConflict}
+                disabled={saving || (!!transcript && !canEdit)} readOnly={!transcript || hasConflict}
                 helperText={
-                  transcript.segments.length > 0
+                  draftSegments.length > 0
                     ? t("detail.transcript.fullWarning")
                     : t("detail.transcript.fullHelper")
                 }
@@ -404,6 +446,7 @@ export default function TranscriptTab({
                 }
                 disabled={
                   saving ||
+                  !transcript ||
                   !canEdit ||
                   hasConflict ||
                   !isDirty ||
@@ -507,7 +550,7 @@ export default function TranscriptTab({
                         size="sm"
                         disabled={managing}
                         onClick={() => void runManagement(() =>
-                          api.updateTranscriptIssue(audioId, issue.id, "resolved", "user_confirmed")
+                          api.updateTranscriptIssue(audioId, issue.id, entryVersion(issue), "resolved", "user_confirmed")
                         )}
                       >
                         {t("detail.transcript.resolveIssue")}
@@ -517,7 +560,7 @@ export default function TranscriptTab({
                         size="sm"
                         disabled={managing}
                         onClick={() => void runManagement(() =>
-                          api.updateTranscriptIssue(audioId, issue.id, "dismissed", "user_dismissed")
+                          api.updateTranscriptIssue(audioId, issue.id, entryVersion(issue), "dismissed", "user_dismissed")
                         )}
                       >
                         {t("detail.transcript.dismissIssue")}
@@ -542,7 +585,7 @@ export default function TranscriptTab({
               <Button
                 variant="text"
                 size="sm"
-                disabled={managing || selectedChapterIds.length < 2}
+                disabled={managing || selectedChapters.length < 2}
                 onClick={() => void mergeSelectedChapters()}
               >
                 {t("detail.transcript.mergeChapters")}
@@ -559,12 +602,13 @@ export default function TranscriptTab({
                   <label>
                     <input
                       type="checkbox"
-                      checked={selectedChapterIds.includes(chapter.id)}
-                      onChange={(event) => setSelectedChapterIds((current) =>
-                        event.target.checked
-                          ? [...current, chapter.id]
-                          : current.filter((id) => id !== chapter.id)
-                      )}
+                      checked={chapterSelection.get(chapter.id) === chapter.updated_at}
+                      onChange={(event) => {
+                        const next = new Map(chapterSelection);
+                        if (event.target.checked) next.set(chapter.id, chapter.updated_at);
+                        else next.delete(chapter.id);
+                        setChapterSelection(next);
+                      }}
                     />
                     <button type="button" onClick={() => onJumpToSegment(chapter.start_seconds)}>
                       {formatDuration(chapter.start_seconds)}–{formatDuration(chapter.end_seconds)}

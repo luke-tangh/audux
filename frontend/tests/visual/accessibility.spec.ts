@@ -1,8 +1,10 @@
+import { fulfillRecording } from "./player-fixture";
 import { expect, test } from "./test-fixtures";
 
 const MOCK_AUDIO_ITEMS = [
   {
     id: 1,
+    media_version: "fixture",
     file_path: "/library/one.mp3",
     file_name: "one.mp3",
     title_user: "测试音频 1",
@@ -18,6 +20,7 @@ const MOCK_AUDIO_ITEMS = [
   },
   {
     id: 2,
+    media_version: "fixture",
     file_path: "/library/two.mp3",
     file_name: "two.mp3",
     title_user: "测试音频 2",
@@ -143,23 +146,14 @@ async function mockLibraryApi(
 
     if (url.pathname.endsWith("/ai-suggestions")) {
       await route.fulfill({
-        json: { task_id: null, tags: [] },
+        json: { media_version: "fixture", task_id: null, attempt: null, tags: [] },
         headers
       });
       return;
     }
 
     if (url.pathname.endsWith("/file")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "audio/wav",
-        body: Buffer.from(
-          "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=",
-          "base64"
-        ),
-        headers
-      });
-      return;
+      return fulfillRecording(route, url, headers, MOCK_AUDIO_ITEMS);
     }
 
     const audioDetailMatch = url.pathname.match(/^\/audio-items\/(\d+)$/);

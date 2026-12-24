@@ -85,14 +85,14 @@ describe("local API client", () => {
       "llm.endpoint": "http://127.0.0.1:1234/v1",
       "llm.model_name": "local-model"
     };
-    await api.setSettingsSection("llm", values);
+    await api.setSettingsSection("llm", values, "before");
 
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
       "http://127.0.0.1:8765/settings/llm"
     );
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({
       method: "PUT",
-      body: JSON.stringify({ values })
+      body: JSON.stringify({ values, credential: "keep", expected_revision: "before" })
     });
     expect(requestHeaders(fetchMock, 1)[AUDUX_CLIENT_HEADER]).toBe(
       "audux"
@@ -178,7 +178,7 @@ describe("local API client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { api, AUDUX_CLIENT_HEADER, AUDUX_TOKEN_HEADER } = await import("./api");
-    await api.uploadCover(7, new File(["cover"], "cover.png", { type: "image/png" }));
+    await api.uploadCover({ id: 7, media_version: "media", cover_revision: "first" }, new File(["cover"], "cover.png", { type: "image/png" }));
 
     const init = fetchMock.mock.calls[1]?.[1] as RequestInit;
     const headers = init.headers as Record<string, string>;
@@ -225,8 +225,8 @@ describe("local API client", () => {
     const { api } = await import("./api");
     await api.ensureAuthToken();
 
-    expect(api.audioFileUrl(8)).toBe(
-      "http://127.0.0.1:8765/audio-items/8/file?access_token=a%20token%2F%2B"
+    expect(api.audioFileUrl(8, "rev")).toBe(
+      "http://127.0.0.1:8765/audio-items/8/file?media_version=rev&access_token=a%20token%2F%2B"
     );
     expect(api.coverUrl(8, "v 2")).toBe(
       "http://127.0.0.1:8765/audio-items/8/cover?v=v+2&access_token=a%20token%2F%2B"
@@ -338,16 +338,16 @@ describe("local API client", () => {
       display_mode: "list" as const
     };
     await api.createSavedView("Ambient", query);
-    await api.updateSavedView(1, { query });
+    await api.updateSavedView(1, { query, expected_query_revision: "revision" });
     await api.copySavedView(1, "Ambient copy");
-    await api.reorderSavedViews([2, 1]);
-    await api.deleteSavedView(1);
+    await api.moveSavedView(2, { direction: "up", expected_neighbor_id: 1 });
+    await api.deleteSavedView({ id: 1, name: "Ambient", query_revision: "revision" });
 
     expect(fetchMock.mock.calls.slice(1).map((call) => [call[0], call[1]?.method])).toEqual([
       ["http://127.0.0.1:8765/saved-views", "POST"],
       ["http://127.0.0.1:8765/saved-views/1", "PATCH"],
       ["http://127.0.0.1:8765/saved-views/1/copy", "POST"],
-      ["http://127.0.0.1:8765/saved-views/reorder", "PATCH"],
+      ["http://127.0.0.1:8765/saved-views/2/position", "PATCH"],
       ["http://127.0.0.1:8765/saved-views/1", "DELETE"]
     ]);
   });
@@ -366,7 +366,7 @@ describe("local API client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { api, AUDUX_CLIENT_HEADER } = await import("./api");
-    await api.startPlaybackEvent(7, 12.5);
+    await api.startPlaybackEvent(7, 12.5, "fixture");
     await api.updatePlaybackEvent(44, {
       listened_seconds: 30,
       end_position_seconds: 42.5,
@@ -388,7 +388,7 @@ describe("local API client", () => {
       "audux"
     );
     expect(JSON.parse(String((fetchMock.mock.calls[1]?.[1] as RequestInit).body))).toEqual({
-      start_position_seconds: 12.5
+      start_position_seconds: 12.5, media_version: "fixture"
     });
   });
 
@@ -401,7 +401,7 @@ describe("local API client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { api } = await import("./api");
-    await expect(api.deleteCover(4)).resolves.toBeUndefined();
+    await expect(api.deleteCover({ id: 4, media_version: "media", cover_revision: "second" })).resolves.toBeUndefined();
     await expect(api.getPlaylist(4)).rejects.toMatchObject({
       status: 502,
       message: "gateway unavailable",
@@ -416,7 +416,7 @@ describe("local API client", () => {
     const { api } = await import("./api");
     await api.health();
     expect(fetchMock.mock.calls[0][0]).toBe(window.location.origin + "/health");
-    expect(new URL(api.audioFileUrl(7)).origin).toBe(window.location.origin);
+    expect(new URL(api.audioFileUrl(7, "rev")).origin).toBe(window.location.origin);
   });
 
   it("encodes managed database backup ids in maintenance requests", async () => {

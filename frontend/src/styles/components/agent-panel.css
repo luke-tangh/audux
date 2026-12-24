@@ -388,6 +388,29 @@
   background: var(--md-state-primary-hover);
 }
 
+.agent-scope-count {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.agent-scope-review {
+  padding: 10px 14px;
+  color: var(--md-sys-color-on-secondary-container);
+  background: var(--md-sys-color-secondary-container);
+}
+
+.agent-scope-review p {
+  margin: 0;
+}
+
+.agent-scope-review ul {
+  max-height: min(18vh, 144px);
+  margin: 6px 0;
+  padding-inline-start: 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .agent-question-row {
   min-width: 0;
   display: grid;

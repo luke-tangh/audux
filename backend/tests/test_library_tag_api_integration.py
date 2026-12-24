@@ -117,12 +117,12 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         added = self.client.post(
             f"/audio-items/{self.audio.id}/tags",
             headers=headers,
-            json={"tags": [" alpha ", "", "alpha", "beta"], "source": "user"},
+            json={**self.media_params(self.audio.id), "tags": [" alpha ", "", "alpha", "beta"], "source": "user"},
         )
         assert added.status_code == 200, added.text
         added_tags = added.json()
         assert all("name" in tag for tag in added_tags), added_tags
-        assert [tag["name"] for tag in added_tags] == ["alpha", "alpha", "beta"]
+        assert [tag["name"] for tag in added_tags] == ["alpha", "beta"]
 
         listed = self.client.get("/tags", headers=self.auth_headers())
         assert [tag["name"] for tag in listed.json()] == ["alpha", "beta"]
@@ -147,7 +147,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
             "PATCH",
             f"/tags/{beta_id}",
             headers=headers,
-            json={"name": "alpha"},
+            json={"name": "ALPHA"},
         )
         assert duplicate_name.status_code == 409, duplicate_name.text
         assert duplicate_name.json()["detail"]["code"] == "tag.name_exists"
@@ -163,7 +163,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
 
         blocked = self.client.request(
             "DELETE",
-            f"/tags/{beta_id}",
+            f"/tags/{beta_id}", json=self.deletion_params(f"/tags/{beta_id}"),
             headers=headers,
         )
         assert blocked.status_code == 400, blocked.text
@@ -171,7 +171,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
 
         forced = self.client.request(
             "DELETE",
-            f"/tags/{beta_id}?force=true",
+            f"/tags/{beta_id}?force=true", json=self.deletion_params(f"/tags/{beta_id}"),
             headers=headers,
         )
         assert forced.status_code == 200, forced.text
@@ -180,6 +180,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         removed = self.client.request(
             "DELETE",
             f"/audio-items/{self.audio.id}/tags/{alpha_id}",
+            params=self.media_params(self.audio.id),
             headers=headers,
         )
         assert removed.status_code == 200, removed.text
@@ -187,13 +188,14 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         missing_relation = self.client.request(
             "DELETE",
             f"/audio-items/{self.audio.id}/tags/{alpha_id}",
+            params=self.media_params(self.audio.id),
             headers=headers,
         )
         assert missing_relation.status_code == 404, missing_relation.text
 
         deleted = self.client.request(
             "DELETE",
-            f"/tags/{alpha_id}",
+            f"/tags/{alpha_id}", json=self.deletion_params(f"/tags/{alpha_id}"),
             headers=headers,
         )
         assert deleted.status_code == 200, deleted.text
@@ -212,7 +214,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         same = self.client.post(
             f"/tags/{tag_id}/merge",
             headers=headers,
-            json={"target_tag_id": tag_id},
+            json={"expected_source_name": "source", "expected_target_name": "target", "target_tag_id": tag_id},
         )
         assert same.status_code == 400, same.text
         assert same.json()["detail"]["code"] == "tag.same_source_target"
@@ -220,7 +222,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         missing_target = self.client.post(
             f"/tags/{tag_id}/merge",
             headers=headers,
-            json={"target_tag_id": 999999},
+            json={"expected_source_name": "source", "expected_target_name": "target", "target_tag_id": 999999},
         )
         assert missing_target.status_code == 404, missing_target.text
         assert missing_target.json()["detail"]["code"] == "tag.target_not_found"
@@ -228,7 +230,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         missing_source = self.client.post(
             "/tags/999998/merge",
             headers=headers,
-            json={"target_tag_id": tag_id},
+            json={"expected_source_name": "source", "expected_target_name": "target", "target_tag_id": tag_id},
         )
         assert missing_source.status_code == 404, missing_source.text
         assert missing_source.json()["detail"]["code"] == "tag.source_not_found"
@@ -236,7 +238,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         missing_audio = self.client.post(
             "/audio-items/999999/tags",
             headers=headers,
-            json={"tags": ["new"], "source": "user"},
+            json={"media_version": "missing", "tags": ["new"], "source": "user"},
         )
         assert missing_audio.status_code == 404, missing_audio.text
 
@@ -252,7 +254,7 @@ class TestLibraryAndTagApi(ApiIntegrationTest):
         response = self.client.post(
             f"/audio-items/{self.audio.id}/relocate",
             headers=self.auth_headers(include_client=True),
-            json={"file_path": str(self.root_path / "outside.mp3")},
+            json={**self.location_params(self.audio.id), "file_path": str(self.root_path / "outside.mp3")},
         )
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == "audio.outside_library"

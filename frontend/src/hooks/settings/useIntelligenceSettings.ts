@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { api, asrEndpointPrivacyWarning, endpointPrivacyWarning } from "../../api";
+import type { ProviderSectionResponse } from "../../api/generated";
 import {
   DEFAULT_CASE_GLOSSARY,
   validCaseGlossary
@@ -11,11 +12,21 @@ import type { ExternalAsrPreprocessingStatus } from "../../types";
 import { useAutoSaveSection } from "../useAutoSaveSection";
 import type { ToastType } from "../useToast";
 
-type Setting = { key: string; value: string };
+type Section = "asr" | "llm";
+type Snapshot = { data: ProviderSectionResponse; credentialAction: number };
+
+function signature(values: Record<string, string>, action: number) {
+  return JSON.stringify([action, Object.entries(values).filter(([key]) =>
+    key !== "clearCredential" && !key.endsWith(".api_key")
+  )]);
+}
 
 type AsrForm = {
   externalEndpoint: string;
   externalModelName: string;
+  hasCredential: boolean;
+  credentialAction: number;
+  clearCredential: boolean;
   externalApiKey: string;
   externalLanguage: string;
   externalTimestampPolicy: string;
@@ -35,6 +46,9 @@ type AsrForm = {
 type LlmForm = {
   endpoint: string;
   model: string;
+  hasCredential: boolean;
+  credentialAction: number;
+  clearCredential: boolean;
   apiKey: string;
   timeout: string;
   maxTokens: string;
@@ -46,6 +60,9 @@ type LlmForm = {
 const ASR_DEFAULTS: AsrForm = {
   externalEndpoint: "",
   externalModelName: "",
+  hasCredential: false,
+  credentialAction: 0,
+  clearCredential: false,
   externalApiKey: "",
   externalLanguage: "auto",
   externalTimestampPolicy: "preferred",
@@ -65,6 +82,9 @@ const ASR_DEFAULTS: AsrForm = {
 const LLM_DEFAULTS: LlmForm = {
   endpoint: "",
   model: "",
+  hasCredential: false,
+  credentialAction: 0,
+  clearCredential: false,
   apiKey: "",
   timeout: "60",
   maxTokens: "800",
@@ -109,6 +129,8 @@ export function useIntelligenceSettings({
   const { t } = useTranslation();
   const [asr, setAsr] = useState<AsrForm>(ASR_DEFAULTS);
   const [llm, setLlm] = useState<LlmForm>(LLM_DEFAULTS);
+  const snapshots = useRef<Partial<Record<Section, Snapshot>>>({});
+  const [conflict, setConflict] = useState<Section | null>(null);
   const [loadVersion, setLoadVersion] = useState(0);
   const [backendStatus, setBackendStatus] = useState("checking");
   const [llmTestResult, setLlmTestResult] = useState("");
@@ -121,15 +143,23 @@ export function useIntelligenceSettings({
     setAsrTestResult("");
     setAsr((current) => ({
       ...current,
+      ...(key === "externalApiKey" ? { credentialAction: current.credentialAction + 1 } : {}),
       ...(key === "externalEndpoint" && current.externalEndpoint !== value
-        ? { externalAllowRemoteEndpoint: false, externalApiKey: "" }
+        ? { externalAllowRemoteEndpoint: false, externalApiKey: "", credentialAction: current.credentialAction + 1, hasCredential: false, clearCredential: true }
         : {}),
       [key]: value
     }));
   }
 
   function setLlmField<K extends keyof LlmForm>(key: K, value: LlmForm[K]) {
-    setLlm((current) => ({ ...current, [key]: value }));
+    setLlmTestResult("");
+    setLlm((current) => ({
+      ...current,
+      ...(key === "apiKey" ? { credentialAction: current.credentialAction + 1 } : {}),
+      ...(key === "endpoint" && current.endpoint !== value
+        ? { allowRemoteEndpoint: false, apiKey: "", credentialAction: current.credentialAction + 1, hasCredential: false, clearCredential: true } : {}),
+      [key]: value
+    }));
   }
 
   const asrValues: Record<string, string> = {
@@ -139,6 +169,7 @@ export function useIntelligenceSettings({
     "asr.external.endpoint": asr.externalEndpoint.trim(),
     "asr.external.model_name": asr.externalModelName.trim(),
     "asr.external.api_key": asr.externalApiKey,
+    ...(asr.clearCredential ? { clearCredential: "true" } : {}),
     "asr.external.language": asr.externalLanguage.trim(),
     "asr.external.timestamp_policy": asr.externalTimestampPolicy,
     "asr.external.timeout": asr.externalTimeout.trim(),
@@ -157,6 +188,7 @@ export function useIntelligenceSettings({
     "llm.endpoint": llm.endpoint.trim(),
     "llm.model_name": llm.model.trim(),
     "llm.api_key": llm.apiKey,
+    ...(llm.clearCredential ? { clearCredential: "true" } : {}),
     "llm.timeout": llm.timeout.trim(),
     "llm.max_tokens": llm.maxTokens.trim(),
     "llm.temperature": llm.temperature.trim(),
@@ -204,12 +236,6 @@ export function useIntelligenceSettings({
     if (endpoint && !validHttpEndpoint(endpoint)) {
       return t("settings.autoSave.llmEndpointInvalid");
     }
-    if (
-      endpointPrivacyWarning(endpoint) &&
-      values["llm.allow_remote_endpoint"] !== "true"
-    ) {
-      return t("settings.llm.allowRemoteRequired");
-    }
     const timeout = Number(values["llm.timeout"]);
     const maxTokens = Number(values["llm.max_tokens"]);
     const temperature = Number(values["llm.temperature"]);
@@ -221,38 +247,84 @@ export function useIntelligenceSettings({
       : null;
   }
 
+  async function saveSection(section: Section, form: Record<string, string>, action: number) {
+    const snapshot = snapshots.current[section];
+    if (!snapshot) throw new Error(t("settings.autoSave.conflict"));
+    const prefix = section === "asr" ? "asr.external" : "llm";
+    const previous = new Map(snapshot.data.items.map(({ key, value }) => [key, value]));
+    const allow = prefix + ".allow_remote_endpoint";
+    const address = prefix + ".endpoint";
+    const approval = form[allow] === "true" &&
+      (previous.get(allow) !== "true" || previous.get(address) !== form[address])
+      ? form[address] : undefined;
+    const values = { ...form };
+    if (snapshot.credentialAction === action) {
+      delete values.clearCredential;
+      values[prefix + ".api_key"] = "";
+    }
+    let saved: ProviderSectionResponse;
+    try {
+      saved = await api.setSettingsSection(section, values, snapshot.data.revision, approval);
+    } catch (error) {
+      if (error && typeof error === "object" && "status" in error && error.status === 409) {
+        setConflict(section);
+        throw new Error(t("settings.autoSave.conflict"));
+      }
+      throw error;
+    }
+    if (snapshots.current[section] !== snapshot) return;
+    snapshots.current[section] = { data: saved, credentialAction: action };
+    const hasCredential = saved.items.some(({ key, value }) =>
+      key === prefix + ".has_api_key" && enabledSetting(value));
+    if (section === "asr") {
+      setAsr((current) => current.credentialAction !== action ? current :
+        { ...current, externalApiKey: "", clearCredential: false, hasCredential });
+    } else {
+      setLlm((current) => current.credentialAction !== action ? current :
+        { ...current, apiKey: "", clearCredential: false, hasCredential });
+    }
+  }
+
   const asrAutoSave = useAutoSaveSection({
     value: asrValues,
-    signature: JSON.stringify(asrValues),
+    signature: signature(asrValues, asr.credentialAction),
     enabled: loadVersion > 0,
     resetVersion: loadVersion,
     validate: validateAsr,
-    save: (values) => api.setSettingsSection("asr", values).then(() => undefined)
+    save: (values) => saveSection("asr", values, asr.credentialAction)
   });
   const llmAutoSave = useAutoSaveSection({
     value: llmValues,
-    signature: JSON.stringify(llmValues),
+    signature: signature(llmValues, llm.credentialAction),
     enabled: loadVersion > 0,
     resetVersion: loadVersion,
     validate: validateLlm,
-    save: (values) => api.setSettingsSection("llm", values).then(() => undefined)
+    save: (values) => saveSection("llm", values, llm.credentialAction)
   });
 
   async function load() {
     try {
       await api.health();
       setBackendStatus("ok");
-      const [settingRows, preprocessing] = await Promise.all([
-        api.listSettings(),
+      const [asrRows, llmRows, preprocessing] = await Promise.all([
+        api.providerSection("asr"), api.providerSection("llm"),
         api.getExternalAsrPreprocessingStatus()
       ]);
+      snapshots.current = {
+        asr: { data: asrRows, credentialAction: 0 },
+        llm: { data: llmRows, credentialAction: 0 }
+      };
+      setConflict(null);
       const settings = new Map(
-        (settingRows as Setting[]).map((setting) => [setting.key, setting.value])
+        [...asrRows.items, ...llmRows.items].map((setting) => [setting.key, setting.value])
       );
       setAsr(!["external", "disabled"].includes(settings.get("asr.provider") || "") ? ASR_DEFAULTS : {
         externalEndpoint: settingValue(settings, "asr.external.endpoint", ""),
         externalModelName: settingValue(settings, "asr.external.model_name", ""),
-        externalApiKey: settingValue(settings, "asr.external.api_key", ""),
+        externalApiKey: "",
+        hasCredential: enabledSetting(settings.get("asr.external.has_api_key") ?? ""),
+        credentialAction: 0,
+        clearCredential: false,
         externalLanguage: settingValue(settings, "asr.external.language", "auto"),
         externalTimestampPolicy: settingValue(settings, "asr.external.timestamp_policy", "preferred"),
         externalTimeout: settingValue(settings, "asr.external.timeout", "3600"),
@@ -270,7 +342,10 @@ export function useIntelligenceSettings({
       setLlm({
         endpoint: settingValue(settings, "llm.endpoint", ""),
         model: settingValue(settings, "llm.model_name", ""),
-        apiKey: settingValue(settings, "llm.api_key", ""),
+        apiKey: "",
+        hasCredential: enabledSetting(settings.get("llm.has_api_key") ?? ""),
+        credentialAction: 0,
+        clearCredential: false,
         timeout: settingValue(settings, "llm.timeout", "60"),
         maxTokens: settingValue(settings, "llm.max_tokens", "800"),
         temperature: settingValue(settings, "llm.temperature", "0.2"),
@@ -371,6 +446,8 @@ export function useIntelligenceSettings({
 
   return {
     asr,
+    clearAsrKey: () => setAsr((current) => ({ ...current, externalApiKey: "", credentialAction: current.credentialAction + 1, clearCredential: true, hasCredential: false })),
+    clearLlmKey: () => setLlm((current) => ({ ...current, apiKey: "", credentialAction: current.credentialAction + 1, clearCredential: true, hasCredential: false })),
     setAsrField,
     llm,
     setLlmField,
@@ -383,6 +460,7 @@ export function useIntelligenceSettings({
     externalPreprocessing,
     asrWarning: asrEndpointPrivacyWarning(asr.externalEndpoint),
     llmWarning: endpointPrivacyWarning(llm.endpoint),
+    conflict,
     reload: load,
     testAsr,
     testingAsr,

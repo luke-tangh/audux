@@ -1,6 +1,9 @@
+from sqlalchemy import case, func, union_all
 from sqlmodel import Session, select
 
 from ..models import (
+    audio_title,
+    AgentRun,
     AITask,
     AudioItem,
     LibraryHealthTask,
@@ -8,14 +11,10 @@ from ..models import (
     OrganizationRun,
     ScanTask,
 )
+from ..modules.organization.review import can_retry, run_attempt
+from .task_state import BUSY_AUDIO_TASK_STATUSES
 
-
-ACTIVE_STATUSES = {
-    "pending",
-    "running",
-    "awaiting_review",
-    "cancel_requested",
-}
+ACTIVE_STATUSES = BUSY_AUDIO_TASK_STATUSES | {"awaiting_review"}
 FAILED_STATUSES = {"failed", "canceled", "interrupted"}
 
 
@@ -26,21 +25,17 @@ def _progress(current: int, total: int) -> float | None:
 
 
 def list_activities(session: Session, limit: int = 40) -> dict:
-    ai_tasks = session.exec(
-        select(AITask).order_by(AITask.updated_at.desc()).limit(limit)
-    ).all()
-    scan_tasks = session.exec(
-        select(ScanTask).order_by(ScanTask.updated_at.desc()).limit(limit)
-    ).all()
-    health_tasks = session.exec(
-        select(LibraryHealthTask)
-        .order_by(LibraryHealthTask.updated_at.desc())
-        .limit(limit)
-    ).all()
-    organization_runs = session.exec(
-        select(OrganizationRun).order_by(OrganizationRun.updated_at.desc()).limit(limit)
-    ).all()
+    models = (AITask, ScanTask, LibraryHealthTask, OrganizationRun, AgentRun)
+    statuses = union_all(*(select(model.status) for model in models)).subquery()
+    counts = dict(session.execute(select(statuses.c.status, func.count()).group_by(statuses.c.status)).all())
 
+    def recent(model):
+        priority = case((model.status.in_(ACTIVE_STATUSES), 0), else_=1)
+        return session.exec(
+            select(model).order_by(priority, model.updated_at.desc(), model.id.desc()).limit(limit)
+        ).all()
+
+    ai_tasks, scan_tasks, health_tasks, organization_runs, agents = map(recent, models)
     audio_ids = {task.audio_id for task in ai_tasks}
     root_ids = {task.root_id for task in scan_tasks}
     audio_by_id = {
@@ -56,13 +51,14 @@ def list_activities(session: Session, limit: int = 40) -> dict:
     for task in ai_tasks:
         audio = audio_by_id.get(task.audio_id)
         title = (
-            audio.title_user or audio.title_original or audio.file_name
+            audio_title(audio)
             if audio
             else f"Audio #{task.audio_id}"
         )
         items.append({
             "id": f"ai:{task.id}",
             "source": "ai",
+            "retry_count": task.retry_count,
             "source_id": task.id,
             "kind": task.task_type,
             "status": task.status,
@@ -134,6 +130,7 @@ def list_activities(session: Session, limit: int = 40) -> dict:
             "source": "organization",
             "source_id": run.id,
             "kind": "organization_run",
+            "attempt": run_attempt(run),
             "status": run.status,
             "title": f"Organization run #{run.id}",
             "detail": {
@@ -151,13 +148,31 @@ def list_activities(session: Session, limit: int = 40) -> dict:
             "created_at": run.created_at,
             "updated_at": run.updated_at,
             "can_cancel": run.status in {"pending", "running", "awaiting_review"},
-            "can_retry": run.status in {"failed", "canceled", "interrupted"},
+            "can_retry": can_retry(run),
         })
+
+    for run in agents:
+        items.append(
+            {
+                "id": f"agent:{run.id}",
+                "source": "agent",
+                "source_id": run.id,
+                "kind": "agent_run",
+                "status": run.status,
+                "title": f"Agent #{run.id}",
+                "created_at": run.created_at,
+                "updated_at": run.updated_at,
+                "error_code": run.error_code,
+                "error_message": run.error_message,
+                "can_cancel": run.status in {"pending", "running"},
+                "can_retry": False,
+            }
+        )
 
     items.sort(key=lambda item: item.get("updated_at") or "", reverse=True)
     items.sort(key=lambda item: item["status"] not in ACTIVE_STATUSES)
-    active_count = sum(item["status"] in ACTIVE_STATUSES for item in items)
-    failed_count = sum(item["status"] in FAILED_STATUSES for item in items)
+    active_count = sum(counts.get(status, 0) for status in ACTIVE_STATUSES)
+    failed_count = sum(counts.get(status, 0) for status in FAILED_STATUSES)
     return {
         "items": items[:limit],
         "active_count": active_count,

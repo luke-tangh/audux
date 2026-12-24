@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlmodel import Session
 
 from ..db import get_session
+from ..schemas import RestoreConfirmation
 from ..response_schemas import (
     ApplicationUpdatePreparationResponse,
     DatabaseBackupDeleteResponse,
@@ -81,9 +82,10 @@ def preflight_database_restore(
 )
 def schedule_database_restore(
     snapshot_id: str,
+    payload: RestoreConfirmation,
     session: Session = Depends(get_session),
 ):
-    return backup_service.schedule_database_restore(session, snapshot_id)
+    return backup_service.schedule_database_restore(session, snapshot_id, payload.expected_sha256)
 
 
 @router.get("/database-restore", response_model=DatabaseRestoreStatusResponse)

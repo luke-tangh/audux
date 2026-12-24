@@ -13,14 +13,16 @@ import {
 type UsePlayerControllerParams = {
   audio: AudioItem | null;
   playRequestId: number;
+  playStartSeconds?: number;
   canNext: boolean;
   onNext: () => void;
-  onPositionSaved: (audioId: number, position: number) => void;
+  onPositionSaved: (audioId: number, position: number, mediaVersion: string) => void;
 };
 
 type PlaybackTracker = {
   starting?: Promise<unknown>;
   audioId: number;
+  mediaVersion: string;
   eventId: number | null;
   listenedSeconds: number;
   activeSinceMs: number | null;
@@ -46,6 +48,7 @@ function shouldPromptRestart(audio: AudioItem): boolean {
 export function usePlayerController({
   audio,
   playRequestId,
+  playStartSeconds,
   canNext,
   onNext,
   onPositionSaved
@@ -54,13 +57,15 @@ export function usePlayerController({
   const { t } = useTranslation();
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const lastSavedRef = useRef<{ audioId: number; position: number } | null>(null);
+  const lastSavedRef = useRef<{ audioId: number; mediaVersion: string; position: number } | null>(null);
   const pendingSaveRef = useRef<{
     audioId: number;
+    mediaVersion: string;
     position: number;
     promise: Promise<void>;
   } | null>(null);
   const endedAudioIdRef = useRef<number | null>(null);
+  const endSequence = useRef(0);
   const playbackTrackerRef = useRef<PlaybackTracker | null>(null);
 
   const [rate, setRate] = useState(() => readStoredPlaybackRate(preferenceStorage));
@@ -114,9 +119,10 @@ export function usePlayerController({
     return saved ?? tracker.starting;
   }
 
-  function startOrResumePlaybackEvent(audioId: number, position: number) {
+  function startOrResumePlaybackEvent(item: AudioItem, position: number) {
+    const { id: audioId, media_version: mediaVersion } = item;
     const currentTracker = playbackTrackerRef.current;
-    if (currentTracker && currentTracker.audioId === audioId && !currentTracker.finished) {
+    if (currentTracker && currentTracker.audioId === audioId && currentTracker.mediaVersion === mediaVersion && !currentTracker.finished) {
       currentTracker.endPositionSeconds = Math.max(0, position);
       if (currentTracker.activeSinceMs === null) currentTracker.activeSinceMs = Date.now();
       return;
@@ -128,6 +134,7 @@ export function usePlayerController({
 
     const tracker: PlaybackTracker = {
       audioId,
+      mediaVersion,
       eventId: null,
       listenedSeconds: 0,
       activeSinceMs: Date.now(),
@@ -137,7 +144,7 @@ export function usePlayerController({
     };
     playbackTrackerRef.current = tracker;
 
-    tracker.starting = api.startPlaybackEvent(audioId, tracker.endPositionSeconds)
+    tracker.starting = api.startPlaybackEvent(audioId, tracker.endPositionSeconds, mediaVersion)
       .then((event) => {
         if (!event || !Number.isInteger(event.id)) {
           if (playbackTrackerRef.current === tracker) playbackTrackerRef.current = null;
@@ -152,46 +159,39 @@ export function usePlayerController({
       });
   }
 
-  async function savePositionFor(audioId: number, position: number) {
+  async function savePositionFor(item: AudioItem, position: number) {
+    const { id: audioId, media_version: mediaVersion } = item;
     if (!Number.isFinite(position)) return;
 
     const normalized = Math.max(0, position);
-    const last = lastSavedRef.current;
-
-    if (
-      last &&
-      last.audioId === audioId &&
-      Math.abs(last.position - normalized) < 0.5
-    ) {
-      return;
-    }
-
+    // A queued write supersedes the last acknowledgement, even when seeking back.
     const pending = pendingSaveRef.current;
+    const latest = pending ?? lastSavedRef.current;
     if (
-      pending
-      && pending.audioId === audioId
-      && Math.abs(pending.position - normalized) < 0.5
+      latest && latest.audioId === audioId && latest.mediaVersion === mediaVersion &&
+      Math.abs(latest.position - normalized) < 0.5
     ) {
-      return pending.promise;
+      return pending?.promise;
     }
 
     const waitForPrevious = pending?.promise.catch(() => undefined)
       ?? Promise.resolve();
     const promise = waitForPrevious
-      .then(() => api.updatePlaybackPosition(audioId, normalized))
+      .then(() => api.updatePlaybackPosition(audioId, normalized, mediaVersion))
       .then(() => {
         lastSavedRef.current = {
           audioId,
+          mediaVersion,
           position: normalized
         };
-        onPositionSaved(audioId, normalized);
+        onPositionSaved(audioId, normalized, mediaVersion);
       })
       .finally(() => {
         if (pendingSaveRef.current?.promise === promise) {
           pendingSaveRef.current = null;
         }
       });
-    pendingSaveRef.current = { audioId, position: normalized, promise };
+    pendingSaveRef.current = { audioId, mediaVersion, position: normalized, promise };
     return promise;
   }
 
@@ -200,7 +200,7 @@ export function usePlayerController({
     if (!el || !audio) return;
 
     const position = positionOverride ?? el.currentTime;
-    void savePositionFor(audio.id, position).catch(console.error);
+    void savePositionFor(audio, position).catch(console.error);
   }
 
   async function prepareForQuit() {
@@ -208,7 +208,7 @@ export function usePlayerController({
     if (!el || !audio) return;
     el.pause();
     if (el.readyState >= 1 && endedAudioIdRef.current !== audio.id) {
-      await savePositionFor(audio.id, el.currentTime);
+      await savePositionFor(audio, el.currentTime);
     }
     await pendingSaveRef.current?.promise;
     await finishPlaybackEvent("closed");
@@ -233,22 +233,35 @@ export function usePlayerController({
     const activeAudio = currentAudio;
     const audioElement = el;
     let canceled = false;
-    let startSeconds = activeAudio.last_position_seconds || 0;
+    const shouldAutoPlay = playRequestId > 0;
+    let startSeconds = playStartSeconds ?? activeAudio.last_position_seconds ?? 0;
+    let ready = false;
 
     endedAudioIdRef.current = null;
+    setIsPlaying(false);
+    setCurrent(startSeconds);
+    setDuration(0);
 
     const onLoadedMetadataOnce = () => {
+      if (canceled || audioElement !== audioRef.current) return;
       try {
         audioElement.currentTime = startSeconds;
-      } catch {
-        // ignore
+        ready = true;
+        if (shouldAutoPlay) {
+          void audioElement.play().catch(error => {
+            if (!canceled) {
+              console.error(error);
+              setIsPlaying(false);
+            }
+          });
+        }
+      } catch (error) {
+        console.error(error);
       }
     };
 
     async function prepareAndPlay() {
-      const shouldAutoPlay = playRequestId > 0;
-
-      if (shouldAutoPlay && shouldPromptRestart(activeAudio)) {
+      if (shouldAutoPlay && playStartSeconds === undefined && shouldPromptRestart(activeAudio)) {
         const restart = await dialog.confirm({
           title: t("player.restartTitle"),
           message: t("player.restartMessage"),
@@ -261,7 +274,7 @@ export function usePlayerController({
 
         if (restart) {
           startSeconds = 0;
-          void savePositionFor(activeAudio.id, 0).catch(console.error);
+          void savePositionFor(activeAudio, 0).catch(console.error);
         }
       }
 
@@ -269,7 +282,7 @@ export function usePlayerController({
 
       // Loading a new source resets playbackRate to the element's default.
       audioElement.defaultPlaybackRate = rate;
-      audioElement.src = api.audioFileUrl(activeAudio.id);
+      audioElement.src = api.audioFileUrl(activeAudio.id, activeAudio.media_version);
       audioElement.playbackRate = rate;
       audioElement.volume = volume;
 
@@ -278,19 +291,7 @@ export function usePlayerController({
 
       audioElement.addEventListener("loadedmetadata", onLoadedMetadataOnce, { once: true });
 
-      if (shouldAutoPlay) {
-        audioElement.play()
-          .then(() => {
-            if (!canceled) setIsPlaying(true);
-          })
-          .catch((err) => {
-            console.error(err);
-            if (!canceled) setIsPlaying(false);
-          });
-      } else {
-        audioElement.load();
-        setIsPlaying(false);
-      }
+      audioElement.load();
     }
 
     void prepareAndPlay();
@@ -298,20 +299,21 @@ export function usePlayerController({
     return () => {
       canceled = true;
       audioElement.removeEventListener("loadedmetadata", onLoadedMetadataOnce);
+      audioElement.pause();
 
       const tracker = playbackTrackerRef.current;
       if (tracker?.audioId === activeAudio.id) {
         finishPlaybackEvent("track_change", false, audioElement.currentTime);
       }
 
-      if (endedAudioIdRef.current === activeAudio.id) return;
+      if (!ready || endedAudioIdRef.current === activeAudio.id) return;
 
       const latestPosition = Number.isFinite(audioElement.currentTime)
         ? audioElement.currentTime
         : startSeconds;
-      void savePositionFor(activeAudio.id, latestPosition).catch(console.error);
+      void savePositionFor(activeAudio, latestPosition).catch(console.error);
     };
-  }, [audio?.id, playRequestId, dialog]);
+  }, [audio?.id, audio?.media_version, playRequestId, playStartSeconds, dialog]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -345,12 +347,13 @@ export function usePlayerController({
     }, 5000);
 
     return () => clearInterval(timer);
-  }, [audio?.id]);
+  }, [audio?.id, audio?.media_version]);
 
   function toggle() {
     const el = audioRef.current;
     if (!el) return;
 
+    if (!el.getAttribute("src")) return;
     if (el.paused) {
       el.play().catch(console.error);
     } else {
@@ -362,22 +365,22 @@ export function usePlayerController({
     const el = audioRef.current;
     if (!el) return;
 
+    endSequence.current++;
+    endedAudioIdRef.current = null;
     el.currentTime = value;
     setCurrent(value);
   }
 
   async function handleEnded() {
-    if (audio) {
-      endedAudioIdRef.current = audio.id;
-      finishPlaybackEvent("ended", true, audioRef.current?.currentTime);
-      await savePositionFor(audio.id, 0).catch(console.error);
-    }
-
+    const element = audioRef.current;
+    if (!audio || !element || endedAudioIdRef.current === audio.id) return;
+    const seq = ++endSequence.current;
+    endedAudioIdRef.current = audio.id;
+    finishPlaybackEvent("ended", true, element.currentTime);
     setCurrent(0);
-
-    if (canNext) {
-      onNext();
-    }
+    await savePositionFor(audio, 0).catch(console.error);
+    // The element is keyed by recording, media version and play request.
+    if (element === audioRef.current && seq === endSequence.current && canNext) onNext();
   }
 
   function handleAudioPause(position: number) {
@@ -413,10 +416,18 @@ export function usePlayerController({
     seek,
     handleEnded,
     handleAudioPause,
+    handleAudioError: () => {
+      if (!audio || !audioRef.current?.getAttribute("src")) return;
+      audioRef.current.pause();
+      setIsPlaying(false);
+      void dialog.alert({ title: t("player.mediaUnavailable"), message: t("player.refreshMedia"), tone: "warning" });
+    },
     handleAudioPlay: () => {
+      endSequence.current++;
+      endedAudioIdRef.current = null;
       setIsPlaying(true);
       if (audio) {
-        startOrResumePlaybackEvent(audio.id, audioRef.current?.currentTime || 0);
+        startOrResumePlaybackEvent(audio, audioRef.current?.currentTime || 0);
       }
     },
     handleTimeUpdate: (position: number) => {

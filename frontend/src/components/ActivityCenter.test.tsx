@@ -33,7 +33,7 @@ describe("ActivityCenter", () => {
       items: [{
         id: "ai:9",
         source: "ai",
-        source_id: 9,
+        source_id: 9, retry_count: 2,
         kind: "transcribe",
         status: "failed",
         title: "访谈录音",
@@ -61,7 +61,7 @@ describe("ActivityCenter", () => {
     fireEvent.click(screen.getByRole("button", { name: /重试|Retry/ }));
 
     fireEvent.click(await screen.findByRole("button", { name: /确认并开始|Confirm and start/ }));
-    await waitFor(() => expect(mocks.retryTask).toHaveBeenCalledWith(9));
+    await waitFor(() => expect(mocks.retryTask).toHaveBeenCalledWith(9, 2, "preview"));
     expect(notify).toHaveBeenCalledWith(expect.any(String), "info");
   });
 

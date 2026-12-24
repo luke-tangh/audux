@@ -86,6 +86,9 @@ Lite 2.0 已停用本地组件。请[配置 ASR 服务](configuration.md#外部-
 
 ## 恢复中断
 
+恢复状态无法读取时，应用会在启动后台任务前停止。切换中断后，即使工作库文件丢失或为空，
+应用也会从验证过的快照重建工作库。重建失败时会尝试回滚到安全副本。
+
 保留整个数据目录，包括 `backups/`、`pending-database-restore.json` 以及 SQLite 的附属文件。
 使用同一兼容版本和数据目录重启，应用会从记录的阶段（`prepared`、`switched` 或 `rollback`）
 继续处理。到“维护”查看结果。预检失败（`failed`）时原库未被替换，`rolled_back` 表示已换回

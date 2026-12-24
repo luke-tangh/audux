@@ -10,14 +10,16 @@ import httpx
 from sqlmodel import Session
 
 from ..asr_client import transcribe_external_audio
+from ..settings_reader import ProviderSettings
 from ..asr_config import get_external_asr_api_key
 from ..modules.transcript.admission import validated_payload
 from .errors import ServiceError
 
 
 async def probe_asr(session: Session) -> dict:
-    config = validated_payload(session)["asr"]
-    key = get_external_asr_api_key(session)
+    settings = ProviderSettings.read(session, "asr")
+    config = validated_payload(settings)["asr"]
+    key = get_external_asr_api_key(settings)
     with tempfile.TemporaryDirectory() as folder:
         sample = Path(folder) / "audux-tone.wav"
         with wave.open(str(sample), "wb") as wav:

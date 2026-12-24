@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from .db import APP_DATA_DIR, restrict_private_file
 from .logger import get_logger
-from .models import Setting
+from .settings_reader import ProviderSettings, get_setting
 
 
 logger = get_logger(__name__)
@@ -102,13 +102,6 @@ def _get_or_create_local_api_token() -> str:
         raise RuntimeError("Failed to initialize local API token") from error
 
     return token
-
-
-def _is_public_path(path: str) -> bool:
-    if path in PUBLIC_PATHS:
-        return True
-
-    return path.startswith("/docs/") or path.startswith("/redoc/")
 
 
 def _is_token_exempt_path(path: str) -> bool:
@@ -227,7 +220,7 @@ def _setting_truthy(value: Optional[str]) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def ensure_llm_endpoint_allowed(session: Session, endpoint: str) -> Optional[str]:
+def ensure_llm_endpoint_allowed(session: Session | ProviderSettings, endpoint: str) -> Optional[str]:
     """
     Remote LLM endpoints are privacy-sensitive because metadata and transcript
     are sent to them. The UI exposes this as an explicit opt-in setting.
@@ -236,8 +229,8 @@ def ensure_llm_endpoint_allowed(session: Session, endpoint: str) -> Optional[str
     if not warning:
         return None
 
-    allow_remote = session.get(Setting, "llm.allow_remote_endpoint")
-    if not allow_remote or not _setting_truthy(allow_remote.value):
+    allow_remote = get_setting(session, "llm.allow_remote_endpoint")
+    if not allow_remote or not _setting_truthy(allow_remote):
         raise HTTPException(
             status_code=400,
             detail={
@@ -250,7 +243,7 @@ def ensure_llm_endpoint_allowed(session: Session, endpoint: str) -> Optional[str
     return warning
 
 
-def ensure_asr_endpoint_allowed(session: Session, endpoint: str) -> Optional[str]:
+def ensure_asr_endpoint_allowed(session: Session | ProviderSettings, endpoint: str) -> Optional[str]:
     """
     External ASR endpoints receive the source audio, so remote use requires a
     separate explicit opt-in from the LLM endpoint setting.
@@ -259,8 +252,8 @@ def ensure_asr_endpoint_allowed(session: Session, endpoint: str) -> Optional[str
     if not warning:
         return None
 
-    allow_remote = session.get(Setting, "asr.external.allow_remote_endpoint")
-    if not allow_remote or not _setting_truthy(allow_remote.value):
+    allow_remote = get_setting(session, "asr.external.allow_remote_endpoint")
+    if not allow_remote or not _setting_truthy(allow_remote):
         raise HTTPException(
             status_code=400,
             detail={

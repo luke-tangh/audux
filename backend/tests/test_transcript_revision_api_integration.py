@@ -20,6 +20,7 @@ class TestTranscriptRevisionApi(ApiIntegrationTest):
             f"/audio-items/{self.audio.id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(self.audio.id),
                 "language": "zh",
                 "full_text": "开场内容 中间旧内容 收尾内容",
                 "model_name": "test-model",
@@ -56,6 +57,7 @@ class TestTranscriptRevisionApi(ApiIntegrationTest):
             f"/audio-items/{self.audio.id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(self.audio.id),
                 "language": "zh",
                 "full_text": "完整替换内容",
                 "model_name": "replacement-model",
@@ -120,7 +122,7 @@ class TestTranscriptRevisionApi(ApiIntegrationTest):
         response = self.client.post(
             f"/audio-items/{self.audio.id}/transcript",
             headers=self.auth_headers(include_client=True),
-            json={"full_text": "invalid", "segments": segments},
+            json={**self.transcript_target(self.audio.id), "full_text": "invalid", "segments": segments},
         )
         assert response.status_code == 422
 

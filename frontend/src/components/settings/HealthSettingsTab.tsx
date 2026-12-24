@@ -16,9 +16,14 @@ import { isActiveTaskStatus } from "../../constants";
 type Props = {
   summary: LibraryHealthSummary | null;
   tasks: LibraryHealthTask[];
+  offsets?: Record<number, number | null>;
   candidates: Record<number, SafeRelinkCandidate[]>;
   action: string | null;
   onRefresh: () => void;
+  onPreviousPage?: () => void;
+  onNextPage?: () => void;
+  onPreviousDuplicates?: () => void;
+  onNextDuplicates?: () => void;
   onStartCheck: () => void;
   onCancelTask: (task: LibraryHealthTask) => void;
   onRetryTask: (task: LibraryHealthTask) => void;
@@ -36,9 +41,13 @@ function taskProgress(task: LibraryHealthTask): number {
 export default function HealthSettingsTab({
   summary,
   tasks,
-  candidates,
+  candidates, offsets,
   action,
   onRefresh,
+  onPreviousPage,
+  onNextPage,
+  onPreviousDuplicates,
+  onNextDuplicates,
   onStartCheck,
   onCancelTask,
   onRetryTask,
@@ -161,6 +170,9 @@ export default function HealthSettingsTab({
                         })
                       : t("settings.health.hashNoMatches")}
                   </strong>
+                  {Boolean(task.result?.errors?.length) && (
+                    <p>{t("settings.health.hashRecheck", { count: task.result?.errors?.length })}</p>
+                  )}
                   {task.result?.confirmed_groups?.map((group) => (
                     <p key={group.hash_prefix}>
                       {group.audio_items.map((item) => item.file_path).join(" · ")}
@@ -197,16 +209,20 @@ export default function HealthSettingsTab({
                 <span>{audio.file_path}</span>
                 <span>{audio.file_size == null ? "—" : formatFileSize(audio.file_size)}</span>
               </div>
-              <Button
-                variant="outlined"
-                disabled={action !== null}
-                onClick={() => onFindCandidates(audio)}
-              >
-                {t("settings.health.findCandidates")}
-              </Button>
-              {candidates[audio.id] && (
+              {audio.needs_rescan ? (
+                <span>{t("queue.mediaChanged")}</span>
+              ) : (
+                <Button
+                  variant="outlined"
+                  disabled={action !== null}
+                  onClick={() => onFindCandidates(audio)}
+                >
+                  {t(offsets?.[audio.id] ? "settings.health.continueSearch" : "settings.health.findCandidates")}
+                </Button>
+              )}
+              {!audio.needs_rescan && candidates[audio.id] && (
                 <div className="health-candidate-list">
-                  {candidates[audio.id].length === 0 && (
+                  {!offsets?.[audio.id] && candidates[audio.id].length === 0 && (
                     <p className="muted">{t("settings.health.noCandidates")}</p>
                   )}
                   {candidates[audio.id].map((candidate) => (
@@ -239,10 +255,23 @@ export default function HealthSettingsTab({
             </article>
           ))}
         </div>
+        {(onPreviousPage || onNextPage) && (
+          <div className="health-row-actions">
+            <Button disabled={!onPreviousPage || action !== null} onClick={onPreviousPage}>
+              {t("settings.health.previousMissing")}
+            </Button>
+            <Button disabled={!onNextPage || action !== null} onClick={onNextPage}>
+              {t("settings.health.nextMissing")}
+            </Button>
+          </div>
+        )}
       </PanelCard>
 
       <PanelCard title={t("settings.health.duplicates")} className="settings-card-wide">
-        {summary?.duplicate_groups.length === 0 && (
+        {summary && !summary.generated_at && !summary.duplicate_groups.length && (
+          <p className="muted">{t("settings.health.checkForDuplicates")}</p>
+        )}
+        {summary?.generated_at && summary.duplicate_groups.length === 0 && (
           <p className="muted">{t("settings.health.noDuplicates")}</p>
         )}
         <div className="health-duplicate-list">
@@ -262,6 +291,16 @@ export default function HealthSettingsTab({
             </article>
           ))}
         </div>
+        {(onPreviousDuplicates || onNextDuplicates) && (
+          <div className="health-row-actions">
+            <Button disabled={!onPreviousDuplicates || action !== null} onClick={onPreviousDuplicates}>
+              {t("settings.health.previousDuplicates")}
+            </Button>
+            <Button disabled={!onNextDuplicates || action !== null} onClick={onNextDuplicates}>
+              {t("settings.health.nextDuplicates")}
+            </Button>
+          </div>
+        )}
         <p className="muted">{t("settings.health.hashOnDemand")}</p>
       </PanelCard>
     </div>

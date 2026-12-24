@@ -2,20 +2,16 @@
 
 import hashlib
 import importlib.util
-import os
 import platform
 import ssl
 from pathlib import Path
 
 import certifi
 
-from build_third_party_notices import build_notices
-
 ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = ROOT.parent
 PROJECT_LICENSE_PATH = PROJECT_ROOT / "LICENSE"
 RELEASE_ASSETS_DIR = ROOT / "build" / "release-assets"
-PYTHON_NOTICES_PATH = RELEASE_ASSETS_DIR / "THIRD_PARTY_NOTICES.txt"
 # GHSA-6q48-6c7w-9gw2, emSign ECC Root CA - G3 (DER SHA-256).
 REVOKED_TRUST_ANCHOR = "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b"
 
@@ -57,10 +53,6 @@ def validate_ca_bundle(bundle: bytes) -> None:
         raise RuntimeError("Unsafe certifi bundle (GHSA-6q48-6c7w-9gw2)")
 
 
-def module_available(module_name: str) -> bool:
-    return importlib.util.find_spec(module_name) is not None
-
-
 def onnxruntime_notice_files() -> list[Path]:
     spec = importlib.util.find_spec("onnxruntime")
     if spec is None or spec.origin is None:
@@ -74,11 +66,3 @@ def onnxruntime_notice_files() -> list[Path]:
             "onnxruntime license files are missing: " + ", ".join(missing)
         )
     return notice_files
-
-
-def prepare_python_notices() -> Path:
-    return build_notices(
-        PYTHON_NOTICES_PATH,
-        include_python=True,
-        include_npm=False,
-    )

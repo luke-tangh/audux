@@ -1,4 +1,5 @@
 import json
+from typing import Any
 
 from sqlmodel import Session, col, select
 
@@ -12,14 +13,17 @@ INTERRUPTED_AI_TASK_STATUSES = {"running", "cancel_requested"}
 TERMINAL_TASK_STATUSES = {"done", "failed", "canceled"}
 
 
-def parse_task_output_payload(value: str | None) -> dict:
+def parse_task_json(value: str | None, fallback: Any) -> Any:
     if not value:
-        return {}
-
+        return fallback
     try:
-        parsed = json.loads(value)
-    except (TypeError, ValueError):
-        return {}
+        return json.loads(value)
+    except (TypeError, ValueError, RecursionError):
+        return fallback
+
+
+def parse_task_payload(value: str | None) -> dict:
+    parsed = parse_task_json(value, None)
     return parsed if isinstance(parsed, dict) else {}
 
 

@@ -1,14 +1,18 @@
 from typing import Optional
 
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from ..db import reserve_writer
 from ..logger import get_logger
-from ..models import AudioItem, LibraryRoot, ScanTask, now_iso
-from ..scanner import scan_library_root
+from ..modules.library.portable import is_archive_root
+from ..models import AudioItem, LibraryRoot, Playlist, SavedView, ScanTask, now_iso
+from ..scanner import ScanEnumerationError, run_registered_scan
 from ..task_runtime import request_cancel
 from .errors import ServiceError
 from .media_paths import absolute_media_path, resolve_media_selection
+from .saved_view_service import decode_saved_view_query, encode_saved_view_query
 from .task_state import get_active_scan_task, is_unique_constraint_error
 
 
@@ -84,6 +88,31 @@ def list_library_roots(session: Session) -> list[LibraryRoot]:
     return session.exec(select(LibraryRoot).order_by(LibraryRoot.created_at)).all()
 
 
+def map_archive_root(session: Session, root_id: int, target_id: int) -> LibraryRoot:
+    """Rebind only mutable library filters. Historical scopes stay frozen."""
+    reserve_writer(session)
+    source = session.get(LibraryRoot, root_id)
+    target = session.get(LibraryRoot, target_id)
+    if not source or not target:
+        raise ServiceError(404, "Library root not found")
+    if not is_archive_root(source.path) or is_archive_root(target.path):
+        raise ServiceError(409, "Choose an imported folder and a local library folder")
+    if session.exec(select(ScanTask.id).where(ScanTask.root_id == root_id)).first():
+        raise ServiceError(409, "Imported folder has scan history")
+    for model in (SavedView, Playlist):
+        for row in session.exec(select(model).where(model.query_json.is_not(None))):
+            version = row.schema_version if isinstance(row, SavedView) else row.query_schema_version
+            query, _ = decode_saved_view_query(row.query_json, version)
+            if query and query.library_root_id == root_id:
+                query.library_root_id = target_id
+                row.query_json = encode_saved_view_query(query)
+                row.updated_at = now_iso()
+    session.execute(update(AudioItem).where(AudioItem.archive_root_id == root_id).values(archive_root_id=target_id))
+    session.delete(source)
+    session.commit()
+    return target
+
+
 def update_library_root(
     session: Session,
     root_id: int,
@@ -93,6 +122,8 @@ def update_library_root(
     if not root:
         raise ServiceError(404, "Library root not found")
 
+    if is_enabled and is_archive_root(root.path):
+        raise ServiceError(409, "Map the imported folder first", "library.unmapped")
     if is_enabled is not None:
         root.is_enabled = is_enabled
 
@@ -106,7 +137,8 @@ def update_library_root(
 
 
 def delete_library_root(session: Session, root_id: int) -> dict:
-    root = session.get(LibraryRoot, root_id)
+    reserve_writer(session)
+    root = session.get(LibraryRoot, root_id, populate_existing=True)
     if not root:
         raise ServiceError(404, "Library root not found")
 
@@ -150,7 +182,8 @@ def delete_library_root(session: Session, root_id: int) -> dict:
 
 
 def create_scan_task(session: Session, root_id: int) -> ScanTask:
-    root = session.get(LibraryRoot, root_id)
+    reserve_writer(session)
+    root = session.get(LibraryRoot, root_id, populate_existing=True)
     if not root:
         raise ServiceError(404, "Library root not found")
 
@@ -161,6 +194,8 @@ def create_scan_task(session: Session, root_id: int) -> ScanTask:
             "Scan task is already pending or running for this library root",
         )
 
+    if is_archive_root(root.path):
+        raise ServiceError(409, "Map the imported folder first", "library.unmapped")
     task = ScanTask(root_id=root_id, status="pending")
     session.add(task)
 
@@ -183,19 +218,11 @@ def create_scan_task(session: Session, root_id: int) -> ScanTask:
 
 
 def scan_root_sync(session: Session, root_id: int) -> dict:
-    root = session.get(LibraryRoot, root_id)
-    if not root:
-        raise ServiceError(404, "Library root not found")
-
-    active_task = get_active_scan_task(session, root_id)
-    if active_task:
-        raise ServiceError(
-            409,
-            "Scan task is already pending or running for this library root",
-        )
-
+    task = create_scan_task(session, root_id)
     try:
-        return scan_library_root(session, root_id)
+        return run_registered_scan(session, root_id, int(task.id))
+    except ScanEnumerationError as error:
+        raise ServiceError(409, str(error), "scan.incomplete") from error
     except ValueError as e:
         raise ServiceError(400, str(e)) from e
 

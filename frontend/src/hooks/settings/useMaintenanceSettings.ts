@@ -101,17 +101,18 @@ export function useMaintenanceSettings({
   }
 
   async function deleteTag(tag: Tag) {
-    const ok = await dialog.confirm({
-      title: t("settings.tags.deleteTitle"),
-      message: t("settings.tags.deleteMessage", { name: tag.name }),
-      confirmLabel: t("settings.tags.deleteConfirm"),
-      cancelLabel: t("common.actions.cancel"),
-      tone: "danger",
-      destructive: true
-    });
-    if (!ok) return;
     try {
-      await api.deleteTag(tag.id, false);
+      const preview = await api.previewTagDeletion(tag.id);
+      const ok = await dialog.confirm({
+        title: t("settings.tags.deleteTitle"),
+        message: t("settings.tags.deleteMessage", { name: preview.name, entries: preview.entry_count }),
+        confirmLabel: t("settings.tags.deleteConfirm"),
+        cancelLabel: t("common.actions.cancel"),
+        tone: "danger",
+        destructive: true
+      });
+      if (!ok) return;
+      await api.deleteTag(tag.id, preview.revision);
       await loadTags();
       refresh();
       notify?.(t("settings.tags.deleted"), "success");
@@ -142,7 +143,7 @@ export function useMaintenanceSettings({
     const target = tags.find((candidate) => candidate.name === targetName.trim());
     if (!target) return;
     try {
-      const result = await api.mergeTag(tag.id, target.id);
+      const result = await api.mergeTag(tag, target);
       await loadTags();
       refresh();
       notify?.(t("settings.tags.merged", {
@@ -151,6 +152,8 @@ export function useMaintenanceSettings({
         count: result.affected_audio_items
       }), "success");
     } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 409 || status === 404) await loadTags().catch(() => undefined);
       notify?.(error instanceof Error ? error.message : String(error), "error");
     }
   }
@@ -270,6 +273,10 @@ export function useMaintenanceSettings({
         return;
       }
 
+      const expected = preflight.backup.sha256;
+      if (!expected || (backup.sha256 && backup.sha256 !== expected)) {
+        throw new Error(t("errors.backup.snapshot_changed"));
+      }
       const ok = await dialog.confirm({
         title: t("settings.backup.restoreTitle"),
         message: t("settings.backup.restoreMessage", {
@@ -280,14 +287,14 @@ export function useMaintenanceSettings({
           agentRuns: preflight.active_agent_runs,
           organizationRuns: preflight.active_organization_runs
         }),
-        details: t("settings.backup.restoreDetails"),
+        details: t("settings.backup.restoreDetails", preflight.snapshot_queue),
         confirmLabel: t("settings.backup.scheduleRestore"),
         cancelLabel: t("common.actions.cancel"),
         tone: "danger",
         destructive: true
       });
       if (!ok) return;
-      await api.scheduleDatabaseRestore(backup.id);
+      await api.scheduleDatabaseRestore(backup.id, expected);
       await loadBackups();
       await dialog.alert({
         title: t("settings.backup.restartTitle"),

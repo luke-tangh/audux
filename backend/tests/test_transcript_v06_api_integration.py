@@ -24,6 +24,7 @@ class TestTranscriptV06Api(ApiIntegrationTest):
             f"/audio-items/{audio_id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(audio_id),
                 "language": "zh",
                 "full_text": text,
                 "model_name": "fixture-model",
@@ -117,7 +118,7 @@ class TestTranscriptV06Api(ApiIntegrationTest):
             "PATCH",
             f"/audio-items/{audio.id}/transcript/issues/{issue['id']}",
             headers=self.auth_headers(include_client=True),
-            json={"status": "dismissed", "closed_reason": "fixture_reviewed"},
+            json={"expected_updated_at": issue["updated_at"], "expected_revision_id": issue["transcript_id"], "status": "dismissed", "closed_reason": "fixture_reviewed"},
         )
         assert closed.status_code == 200, closed.text
         assert closed.json()["closed_reason"] == "fixture_reviewed"
@@ -129,7 +130,7 @@ class TestTranscriptV06Api(ApiIntegrationTest):
             f"/audio-items/{audio.id}/transcript",
             headers=self.auth_headers(),
         ).json()["transcript"]["id"]
-        chapter_ids = []
+        versions = {}
         for title, start, end in [("A", 0, 2), ("B", 2, 4)]:
             response = self.client.post(
                 f"/audio-items/{audio.id}/transcript/chapters",
@@ -142,12 +143,12 @@ class TestTranscriptV06Api(ApiIntegrationTest):
                 },
             )
             assert response.status_code == 200, response.text
-            chapter_ids.append(response.json()["id"])
+            versions[response.json()["id"]] = response.json()["updated_at"]
 
         merged = self.client.post(
             f"/audio-items/{audio.id}/transcript/chapters/merge",
             headers=self.auth_headers(include_client=True),
-            json={"chapter_ids": chapter_ids, "title": "AB"},
+            json={"expected_revision_id": current_revision_id, "chapter_versions": versions, "title": "AB"},
         )
         assert merged.status_code == 200, merged.text
         assert merged.json()["start_seconds"] == 0
@@ -156,6 +157,7 @@ class TestTranscriptV06Api(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{audio.id}/transcript",
+            json=self.deletion_params(f"/audio-items/{audio.id}/transcript"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text

@@ -1,3 +1,4 @@
+import type { ArchiveImportResponse, ProviderSectionResponse } from "./generated";
 import type { PreferenceChanges } from "../preferences";
 import type {
   ArchiveImportDryRun,
@@ -46,11 +47,19 @@ export function createSettingsApi(context: ApiContext) {
       method: "PUT",
       body: JSON.stringify({ key, value })
     }),
-    setSettingsSection: (section: "asr" | "llm", values: Record<string, string>) =>
-      request<SettingRecord[]>(`/settings/${section}`, {
+    providerSection: (section: "asr" | "llm") => request<ProviderSectionResponse>('/settings/' + section),
+    setSettingsSection: (
+      section: "asr" | "llm", form: Record<string, string>, expected_revision: string,
+      approved_endpoint?: string
+    ) => {
+      const prefix = section === "llm" ? "llm" : "asr.external";
+      const { clearCredential, ...values } = form;
+      const credential = values[prefix + ".api_key"] ? "replace" : clearCredential ? "clear" : "keep";
+      return request<ProviderSectionResponse>('/settings/' + section, {
         method: "PUT",
-        body: JSON.stringify({ values })
-      }),
+        body: JSON.stringify({ values, credential, expected_revision, approved_endpoint })
+      });
+    },
     listSettings: () => request<SettingRecord[]>("/settings"),
     testAsr: () => request<{ has_segments: boolean }>("/asr/probe", { method: "POST" }),
     getExternalAsrPreprocessingStatus: () =>
@@ -77,7 +86,7 @@ export function createSettingsApi(context: ApiContext) {
       });
     },
     executePortableArchiveImport: (archiveId: string, fingerprint: string) =>
-      request<{ ok: boolean; missing_audio: number; counts: Record<string, number> }>(
+      request<ArchiveImportResponse>(
         "/maintenance/archives/import",
         { method: "POST", body: JSON.stringify({ archive_id: archiveId, fingerprint }) }
       ),
@@ -109,10 +118,10 @@ export function createSettingsApi(context: ApiContext) {
       `/maintenance/database-backups/${encodeURIComponent(snapshotId)}/restore/preflight`,
       { method: "POST" }
     ),
-    scheduleDatabaseRestore: (snapshotId: string) =>
+    scheduleDatabaseRestore: (snapshotId: string, expectedSha256: string) =>
       request<PendingDatabaseRestore & { status: string; restart_required: boolean }>(
         `/maintenance/database-backups/${encodeURIComponent(snapshotId)}/restore`,
-        { method: "POST" }
+        { method: "POST", body: JSON.stringify({ expected_sha256: expectedSha256 }) }
       ),
     getDatabaseRestoreStatus: () =>
       request<DatabaseRestoreStatus>("/maintenance/database-restore"),

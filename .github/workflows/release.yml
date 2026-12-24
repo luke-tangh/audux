@@ -118,7 +118,7 @@ jobs:
           actual = subprocess.check_output([exe, '--version'], text=True, timeout=90).strip();
           expected = 'Audux Lite ' + pathlib.Path('VERSION').read_text().strip();
           sys.exit(0 if actual == expected else f'Expected {expected}, got {actual}')"
-      - name: Verify historical library upgrades and rollback on Linux
+      - name: Verify old library protection and current snapshot recovery on Linux
         if: matrix.name == 'linux-x64'
         run: uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist/audux-lite
       - name: Validate and stage platform artifacts

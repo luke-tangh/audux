@@ -1,12 +1,19 @@
 import asyncio
+import sqlite3
+from threading import Event
 from collections.abc import Callable
 from typing import Any, ParamSpec, Protocol, TypeVar, cast
 
 from sqlalchemy import CursorResult, case, func, update
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
 from .models import now_iso
 from .services.errors import ServiceError, error_code_for_detail
+
+
+class TaskCanceled(Exception):
+    """Stop the current attempt without publishing its results."""
 
 
 class TaskRowProtocol(Protocol):
@@ -131,3 +138,39 @@ async def run_blocking(fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) ->
     except asyncio.CancelledError:
         await asyncio.gather(pending, return_exceptions=True)
         raise
+
+
+background_shutdown = Event()
+
+
+def _busy(error: OperationalError) -> bool:
+    code = getattr(error.orig, "sqlite_errorcode", 0)
+    return (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def retry_task_write(session: Session, write: Callable[[], T]) -> T:
+    """Retry an isolated claim or guarded completion, never the work itself."""
+    delay = 0.05
+    while True:
+        try:
+            return write()
+        except OperationalError as error:
+            session.rollback()
+            if not _busy(error) or background_shutdown.wait(delay):
+                raise
+            delay = min(delay * 2, 1.0)
+
+
+async def finalize_with_retry(fn: Callable[P, None], *args: P.args, **kwargs: P.kwargs) -> None:
+    """Retain ownership until a guarded terminal write commits or the worker stops."""
+    delay = 0.05
+    while True:
+        try:
+            await run_blocking(fn, *args, **kwargs)
+            return
+        except OperationalError as error:
+            if not _busy(error):
+                raise
+        # Each attempt opens its own session. Shutdown can interrupt the backoff.
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 1.0)

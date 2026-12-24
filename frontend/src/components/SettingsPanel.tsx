@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { MaterialIcon } from "./ui";
+import { Button, MaterialIcon } from "./ui";
 import { useDialog } from "./dialog/UnifiedDialog";
 import { useTheme } from "../theme";
 import { useLocale } from "../i18n/LocaleProvider";
@@ -47,10 +47,10 @@ export default function SettingsPanel({
   const { t } = useTranslation();
   const intelligence = useIntelligenceSettings({ notify });
   const library = useLibrarySettings({ refresh, notify });
-  const health = useLibraryHealthSettings({ refresh, notify });
   const maintenance = useMaintenanceSettings({ refresh, notify });
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("library");
+  const health = useLibraryHealthSettings({ refresh, notify, enabled: activeTab === "health" });
 
   const [logs, setLogs] = useState("");
 
@@ -67,7 +67,7 @@ export default function SettingsPanel({
     await Promise.all([
       intelligence.reload(),
       library.reload(),
-      health.reload(),
+      activeTab === "health" && health.reload(),
       maintenance.reload()
     ]);
   }
@@ -190,6 +190,11 @@ export default function SettingsPanel({
           role="region"
           aria-label={t(`settings.tabs.${activeTab}`)}
         >
+        {intelligence.conflict === activeTab && (
+          <Button variant="outlined" onClick={() => void intelligence.reload()}>
+            {t("settings.autoSave.discardAndReload")}
+          </Button>
+        )}
         {activeTab === "library" && (
           <LibrarySettingsTab
             roots={library.roots}
@@ -199,6 +204,7 @@ export default function SettingsPanel({
             playlists={library.playlists}
             onPathChange={library.setPath}
             onAddRoot={library.addRoot}
+            onMapRoot={library.mapArchiveRoot}
             onToggleRoot={library.toggleRoot}
             onRemoveRoot={library.removeRoot}
             onScan={library.scan}
@@ -213,7 +219,12 @@ export default function SettingsPanel({
             summary={health.summary}
             tasks={health.tasks}
             candidates={health.candidates}
+            offsets={health.offsets}
             action={health.action}
+            onPreviousPage={health.previousPage}
+            onNextPage={health.nextPage}
+            onPreviousDuplicates={health.previousDuplicates}
+            onNextDuplicates={health.nextDuplicates}
             onRefresh={() => health.reload().catch((err) => notify?.(String(err), "error"))}
             onStartCheck={health.startCheck}
             onCancelTask={health.cancelTask}
@@ -231,6 +242,7 @@ export default function SettingsPanel({
             testResult={intelligence.asrTestResult}
             externalEndpoint={intelligence.asr.externalEndpoint}
             externalModelName={intelligence.asr.externalModelName}
+            onClearKey={intelligence.asr.hasCredential || intelligence.asr.externalApiKey ? intelligence.clearAsrKey : undefined}
             externalApiKey={intelligence.asr.externalApiKey}
             externalLanguage={intelligence.asr.externalLanguage}
             externalTimestampPolicy={intelligence.asr.externalTimestampPolicy}
@@ -281,6 +293,7 @@ export default function SettingsPanel({
           <LlmSettingsTab
             llmEndpoint={intelligence.llm.endpoint}
             llmModel={intelligence.llm.model}
+            onClearKey={intelligence.llm.hasCredential || intelligence.llm.apiKey ? intelligence.clearLlmKey : undefined}
             llmApiKey={intelligence.llm.apiKey}
             llmTimeout={intelligence.llm.timeout}
             llmMaxTokens={intelligence.llm.maxTokens}

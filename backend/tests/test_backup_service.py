@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from contextlib import closing
@@ -134,12 +135,51 @@ class TestDatabaseBackupService:
                         audio_id=audio.id,
                         order_index=0,
                     ),
-                    Transcript(audio_id=audio.id, full_text="快照转写"),
+                    Transcript(media_version=audio.media_version, audio_id=audio.id, full_text="快照转写"),
                     AITask(audio_id=audio.id, task_type="analyze", status="done"),
                     ScanTask(root_id=root.id, status="done"),
                 ]
             )
             session.commit()
+
+    def test_wal_and_checkpoint_have_identical_space_requirements(self, monkeypatch):
+        from types import SimpleNamespace
+
+        target = self.create_backup()
+        with closing(sqlite3.connect(self.db_path)) as writer, Session(self.engine) as s:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("PRAGMA wal_autocheckpoint=0")
+            writer.execute("INSERT INTO settings VALUES ('growth', zeroblob(2097152), '0')")
+            writer.commit()
+            logical = backup_service._snapshot_bytes(self.db_path)
+            assert logical > self.db_path.stat().st_size
+            available = backup_service.MIN_RESTORE_FREE_SPACE + logical - 1
+            monkeypatch.setattr(backup_service.shutil, "disk_usage", lambda _: SimpleNamespace(free=available))
+            for _ in range(2):
+                result = backup_service.restore_preflight(s, target["id"])
+                assert result["required_bytes"] == 2 * logical + backup_service.MIN_RESTORE_FREE_SPACE
+                assert not result["ok"]
+                with pytest.raises(backup_service.ServiceError) as error:
+                    backup_service.prepare_application_update(s, "test")
+                assert error.value.code == "update.insufficient_space"
+                writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                assert logical == self.db_path.stat().st_size
+
+    def test_restart_rechecks_free_space_before_replacing_the_safety_copy(self, monkeypatch):
+        from types import SimpleNamespace
+
+        target = self.create_backup()
+        self.set_value("current")
+        with Session(self.engine) as s:
+            pending = backup_service.schedule_database_restore(s, target["id"], target["sha256"])
+        safety = self.backups_dir / pending["safety_snapshot_id"]
+        saved = safety.read_bytes()
+        self.set_value("later")
+        monkeypatch.setattr(backup_service.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+        backup_service.initialize_database_with_pending_restore()
+        assert self.get_value() == "later"
+        assert safety.read_bytes() == saved
+        assert backup_service.get_database_restore_status()["last_result"]["status"] == "failed"
 
     def test_snapshot_includes_private_settings_but_summary_does_not(self):
         with Session(self.engine) as session:
@@ -235,7 +275,6 @@ class TestDatabaseBackupService:
                     user_message_id=message.id,
                     status="running",
                     scope_json='{"kind":"library"}',
-                    allowed_audio_ids_json="[]",
                 )
             )
             session.add(
@@ -266,7 +305,7 @@ class TestDatabaseBackupService:
             organization_run.status = "done"
             session.add(organization_run)
             session.commit()
-            pending = backup_service.schedule_database_restore(session, backup["id"])
+            pending = backup_service.schedule_database_restore(session, backup["id"], backup["sha256"])
 
         assert pending["status"] == "pending"
         assert backup_service.PENDING_RESTORE_PATH.is_file()
@@ -311,6 +350,44 @@ class TestDatabaseBackupService:
         finally:
             snapshot_engine.dispose()
 
+    @pytest.mark.parametrize("swap", [False, True])
+    def test_snapshot_switch_uses_only_confirmed_bytes(self, monkeypatch, swap):
+        self.set_value("A")
+        a = self.create_backup("A")
+        target = self.backups_dir / a["id"]
+        self.set_value("B")
+        b = self.create_backup("B")
+        self.set_value("C")
+        with closing(sqlite3.connect(target)) as connection:
+            assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+            if not swap:
+                connection.execute("PRAGMA journal_mode=WAL")
+                a["sha256"] = backup_service._sha256(target)
+                # Simulate a legacy single-file WAL database before the new commit.
+                manifest = backup_service._read_manifest(target)
+                manifest["sha256"] = a["sha256"]
+                backup_service._atomic_write_json(backup_service._manifest_path(target), manifest)
+            with Session(self.engine) as session:
+                backup_service.schedule_database_restore(session, a["id"], a["sha256"])
+            save = backup_service._save_restore_phase
+
+            def replace_after_validation(request, phase):
+                save(request, phase)
+                if phase == "prepared":
+                    if swap:
+                        (self.backups_dir / b["id"]).replace(target)
+                    else:
+                        connection.execute("UPDATE settings SET value='B' WHERE key='test.value'")
+                        connection.commit()
+                        assert backup_service._sha256(target) == a["sha256"]
+
+            monkeypatch.setattr(backup_service, "_save_restore_phase", replace_after_validation)
+            if swap:
+                connection.close()
+            backup_service.initialize_database_with_pending_restore()
+        assert backup_service.get_database_restore_status()["last_result"]["status"] == "rolled_back"
+        assert self.get_value() == "C"
+
     def test_restart_applies_restore_and_keeps_pre_restore_safety_snapshot(self):
         self.set_value("snapshot")
         self.seed_library_data()
@@ -322,7 +399,7 @@ class TestDatabaseBackupService:
             session.flush()
             session.add(
                 Transcript(
-                    audio_id=first_revision.audio_id,
+                    media_version=first_revision.media_version, audio_id=first_revision.audio_id,
                     revision_number=2,
                     parent_revision_id=first_revision.id,
                     is_current=True,
@@ -333,7 +410,7 @@ class TestDatabaseBackupService:
             session.commit()
         self.set_value("current")
         with Session(self.engine) as session:
-            pending = backup_service.schedule_database_restore(session, backup["id"])
+            pending = backup_service.schedule_database_restore(session, backup["id"], backup["sha256"])
         self.set_value("latest-before-restart")
 
         backup_service.initialize_database_with_pending_restore()
@@ -369,7 +446,7 @@ class TestDatabaseBackupService:
         backup = self.create_backup()
         self.set_value("current")
         with Session(self.engine) as session:
-            pending = backup_service.schedule_database_restore(session, backup["id"])
+            pending = backup_service.schedule_database_restore(session, backup["id"], backup["sha256"])
         with self.engine.begin() as connection:
             connection.execute(text("UPDATE app_schema SET version = version + 1"))
         self.engine.dispose()
@@ -393,7 +470,7 @@ class TestDatabaseBackupService:
         backup = self.create_backup("目标快照")
         self.set_value("current")
         with Session(self.engine) as session:
-            backup_service.schedule_database_restore(session, backup["id"])
+            backup_service.schedule_database_restore(session, backup["id"], backup["sha256"])
 
         original_initialize = db.create_db_and_tables
         calls = 0
@@ -422,7 +499,7 @@ class TestDatabaseBackupService:
         target = self.create_backup()
         self.set_value("current")
         with Session(self.engine) as session:
-            request = backup_service.schedule_database_restore(session, target["id"])
+            request = backup_service.schedule_database_restore(session, target["id"], target["sha256"])
         self.set_value("latest")
         self.engine.dispose()
         worker = """
@@ -433,8 +510,8 @@ from app.services import backup_service as service
 point = sys.argv[1]
 replace = service._replace_database_from_snapshot
 
-def replace_and_exit(path):
-    replace(path)
+def replace_and_exit(path, **options):
+    replace(path, **options)
     if point in {"replace", "lost_target"} or (point == "rollback" and "pre-restore" in path.name):
         os._exit(17)
 

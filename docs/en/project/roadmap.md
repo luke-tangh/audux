@@ -1,5 +1,7 @@
 # Audux product roadmap
 
+> The development branch now targets schema v11 and archive v5. The milestones below record the earlier release plan.
+
 [Project planning](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/project/roadmap.md)
 

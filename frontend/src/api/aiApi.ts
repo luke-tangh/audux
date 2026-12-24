@@ -1,9 +1,9 @@
-import type { AsrUploadPreview, AudioTaskStatusResponse } from "./generated";
+import { operationClient } from "./operations";
+import type { TranscriptChapterUpdate, TranscriptEntryVersion, TranscriptChapterMerge, BatchPreviewRequest, AudioTaskStatusResponse } from "./generated";
 import type {
   AITask,
   BatchOrganizationPayload,
   BatchOrganizationResult,
-  BatchTaskResult,
   LLMConfigPayload,
   LLMModelDiscoveryPayload,
   LLMModelDiscoveryResult,
@@ -16,27 +16,24 @@ import type { ApiContext } from "./context";
 export function createAiApi(context: ApiContext) {
   const { request, appendAccessToken, getApiBase } = context;
 
+  const call = operationClient(request);
   return {
-    previewUpload: (taskId?: number) =>
-      request<AsrUploadPreview>(taskId ? `/asr/preview?task_id=${taskId}` : "/asr/preview"),
+    previewUpload: (body: { task_id: number } | { audio_id: number; media_version: string }) =>
+      call("POST /asr/preview", { body }),
     transcribe: (audioId: number, fingerprint: string) => request<AITask>(`/audio-items/${audioId}/transcribe?fingerprint=${fingerprint}`, {
       method: "POST"
     }),
-    analyze: (audioId: number) => request<AITask>(`/audio-items/${audioId}/analyze`, {
-      method: "POST"
-    }),
+    previewAnalysis: (audioId: number, mediaVersion: string) =>
+      call("POST /audio-items/{audio_id}/analysis-preview", { path: { audio_id: audioId }, query: { media_version: mediaVersion } }),
+    analyze: (audioId: number, fingerprint: string) =>
+      call("POST /audio-items/{audio_id}/analyze", { path: { audio_id: audioId }, query: { fingerprint } }),
     taskStatuses: (audioIds: number[]) => request<AudioTaskStatusResponse[]>(
       "/audio-items/batch/task-status",
       { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
     ),
-    batchTranscribe: (audioIds: number[], fingerprint: string) => request<BatchTaskResult>(
-      `/audio-items/batch/transcribe?fingerprint=${fingerprint}`,
-      { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
-    ),
-    batchAnalyze: (audioIds: number[]) => request<BatchTaskResult>(
-      "/audio-items/batch/analyze",
-      { method: "POST", body: JSON.stringify({ audio_ids: audioIds }) }
-    ),
+    previewBatch: (body: BatchPreviewRequest) => call("POST /task-batches/preview", { body }),
+    submitBatch: (batchId: string) =>
+      call("POST /task-batches/{batch_id}/submit", { path: { batch_id: batchId } }),
     organizeAudioBatch: (payload: BatchOrganizationPayload) =>
       request<BatchOrganizationResult>("/audio-items/batch/organize", {
         method: "POST",
@@ -56,8 +53,6 @@ export function createAiApi(context: ApiContext) {
       request<Transcript>(`/audio-items/${audioId}/transcript`),
     listTranscriptRevisions: (audioId: number) =>
       request<Transcript["transcript"][]>(`/audio-items/${audioId}/transcript/revisions`),
-    getTranscriptRevision: (audioId: number, revisionId: number) =>
-      request<Transcript>(`/audio-items/${audioId}/transcript/revisions/${revisionId}`),
     updateTranscript: (audioId: number, fullText: string, expectedUpdatedAt: string) =>
       request<Transcript>(`/audio-items/${audioId}/transcript`, {
         method: "PATCH",
@@ -76,11 +71,12 @@ export function createAiApi(context: ApiContext) {
     updateTranscriptIssue: (
       audioId: number,
       issueId: number,
+      version: TranscriptEntryVersion,
       status: "open" | "resolved" | "dismissed",
       closedReason?: string
     ) => request<NonNullable<Transcript["issues"]>[number]>(
       `/audio-items/${audioId}/transcript/issues/${issueId}`,
-      { method: "PATCH", body: JSON.stringify({ status, closed_reason: closedReason }) }
+      { method: "PATCH", body: JSON.stringify({ ...version, status, closed_reason: closedReason }) }
     ),
     createTranscriptChapter: (
       audioId: number,
@@ -97,19 +93,19 @@ export function createAiApi(context: ApiContext) {
     updateTranscriptChapter: (
       audioId: number,
       chapterId: number,
-      payload: { title?: string; start_seconds?: number; end_seconds?: number }
+      payload: TranscriptChapterUpdate
     ) => request<NonNullable<Transcript["chapters"]>[number]>(
       `/audio-items/${audioId}/transcript/chapters/${chapterId}`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
-    deleteTranscriptChapter: (audioId: number, chapterId: number) =>
+    deleteTranscriptChapter: (audioId: number, chapterId: number, version: TranscriptEntryVersion) =>
       request<{ ok: boolean }>(`/audio-items/${audioId}/transcript/chapters/${chapterId}`, {
-        method: "DELETE"
+        method: "DELETE", body: JSON.stringify(version)
       }),
-    mergeTranscriptChapters: (audioId: number, chapterIds: number[], title?: string) =>
+    mergeTranscriptChapters: (audioId: number, payload: TranscriptChapterMerge) =>
       request<NonNullable<Transcript["chapters"]>[number]>(
         `/audio-items/${audioId}/transcript/chapters/merge`,
-        { method: "POST", body: JSON.stringify({ chapter_ids: chapterIds, title }) }
+        { method: "POST", body: JSON.stringify(payload) }
       ),
     transcriptExportUrl: (audioId: number, format: "txt" | "json" | "srt") =>
       appendAccessToken(
@@ -135,11 +131,9 @@ export function createAiApi(context: ApiContext) {
       const suffix = query.toString();
       return request<AITask[]>(`/ai-tasks${suffix ? `?${suffix}` : ""}`);
     },
-    retryTask: (taskId: number) => request<AITask>(`/ai-tasks/${taskId}/retry`, {
-      method: "POST"
-    }),
-    cancelTask: (taskId: number) => request<AITask>(`/ai-tasks/${taskId}/cancel`, {
-      method: "POST"
-    })
+    retryTask: (taskId: number, attempt: number, fingerprint?: string) =>
+      call("POST /ai-tasks/{task_id}/retry", { path: { task_id: taskId }, query: { expected_attempt: attempt, fingerprint } }),
+    cancelTask: (taskId: number, attempt: number) =>
+      call("POST /ai-tasks/{task_id}/cancel", { path: { task_id: taskId }, query: { expected_attempt: attempt } })
   };
 }

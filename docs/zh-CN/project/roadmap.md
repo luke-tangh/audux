@@ -1,5 +1,7 @@
 # Audux 功能路线图
 
+> 当前开发分支使用 schema v11 和归档格式 v5。以下里程碑保留原有发布计划。
+
 [项目规划](README.md) · [中文文档首页](../README.md) · [English](../../en/project/roadmap.md) · 简体中文
 
 > 更新于 2026-12-12。当前 Lite 候选版本为 `2.0.0`（schema v6、归档格式 v1）。v0.x 版本仅

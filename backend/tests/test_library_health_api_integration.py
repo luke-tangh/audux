@@ -1,8 +1,11 @@
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event, insert
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
 
 from app.modules.retrieval import indexes
@@ -18,7 +21,7 @@ from app.models import (
     TranscriptSegment,
 )
 from app.media_probe import calculate_sampled_file_hash
-from app.services import health_service
+from app.services import health_service, health_task_service, relink_service
 from tests.api_test_support import ApiIntegrationTest
 
 
@@ -100,7 +103,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
 
     def test_health_task_can_be_canceled_retried_and_interrupted_tasks_recover(self):
         with Session(self.engine) as session:
-            pending = health_service.create_health_task(session)
+            pending = health_task_service.create_health_task(session)
             pending_id = pending.id
 
         canceled = self.mutate("POST", f"/library-health/tasks/{pending_id}/cancel")
@@ -113,7 +116,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
         assert self.wait_for_health_task(retried.json()["id"])["status"] == "done"
 
         with Session(self.engine) as session:
-            requested = health_service.create_health_task(
+            requested = health_task_service.create_health_task(
                 session,
                 task_type="duplicate_hash",
                 audio_ids=[101, 102],
@@ -131,13 +134,175 @@ class TestLibraryHealthApi(ApiIntegrationTest):
             session.add(interrupted)
             session.commit()
             interrupted_id = interrupted.id
-        assert health_service.recover_interrupted_health_tasks(self.engine) == 1
+        assert health_task_service.recover_interrupted_health_tasks(self.engine) == 1
         with Session(self.engine) as session:
             stored = session.exec(
                 select(LibraryHealthTask).where(LibraryHealthTask.id == interrupted_id)
             ).one()
             assert stored.status == "failed"
             assert stored.error_code == "health.interrupted"
+
+    @pytest.mark.parametrize("size", [49, 50, 51])
+    def test_hash_confirmation_spans_the_entire_candidate_group(self, size):
+        root = self.add_library_root(self.root_path / "copies")
+        with Session(self.engine) as session:
+            for index in range(size):
+                path = Path(root.path) / str(index) / "same.wav"
+                path.parent.mkdir()
+                path.write_bytes(bytes([index % (size - 1)]) * 32)
+                session.add(AudioItem(file_path=str(path), file_name=path.name, library_root_id=root.id,
+                                      file_size=32, duration_seconds=1.0))
+            session.commit()
+        check = self.mutate("POST", "/library-health/checks").json()
+        self.wait_for_health_task(check["id"])
+        summary = self.client.get("/library-health", headers=self.auth_headers()).json()
+        ids = [item["id"] for item in summary["duplicate_groups"][0]["audio_items"]]
+        assert len(ids) == size
+        response = self.mutate("POST", "/library-health/duplicates/confirm", {"audio_ids": ids})
+        assert response.status_code == 200
+        task = self.wait_for_health_task(response.json()["id"])
+        groups = task["result"]["confirmed_groups"]
+        assert [[item["id"] for item in group["audio_items"]] for group in groups] == [[ids[0], ids[-1]]]
+        for detail in ("panel", "status"):
+            rows = self.client.get("/library-health/tasks", params={"detail": detail}, headers=self.auth_headers()).json()
+            assert rows[0]["input"] == {} and rows[1]["result"] is None
+            assert (rows[0]["result"] is None) == (detail == "status")
+
+    @pytest.mark.parametrize("size", [199, 200, 201])
+    def test_missing_pages_survive_recovery_on_first_page(self, size):
+        root = self.add_library_root(self.root_path / "page")
+        with Session(self.engine) as s:
+            s.execute(insert(AudioItem), [
+                dict(file_path=str(Path(root.path) / f"{n}.wav"), file_name=f"{n}.wav",
+                     library_root_id=root.id, is_missing=True) for n in range(size)
+            ])
+            s.commit()
+            ids = list(s.exec(select(AudioItem.id).order_by(AudioItem.id)))
+        first = self.client.get("/library-health", headers=self.auth_headers()).json()
+        assert first["totals"]["missing"] == size
+        assert [item["id"] for item in first["missing_audio"]] == ids[:200]
+        if size <= 200:
+            assert first["next_missing_id"] is None
+            return
+        with Session(self.engine) as s:
+            s.get(AudioItem, ids[0]).is_missing = False
+            s.commit()
+        page = self.client.get("/library-health", params={"after_id": first["next_missing_id"]},
+                               headers=self.auth_headers()).json()
+        assert page["totals"]["missing"] == 200
+        assert [row["id"] for row in page["missing_audio"]] == [ids[-1]]
+        assert page["next_missing_id"] is None
+
+    def test_missing_totals_include_restored_files_outside_page(self):
+        root = self.add_library_root(self.root_path / "paged")
+        with Session(self.engine) as s:
+            paths = [Path(root.path) / f"{n}.wav" for n in range(403)]
+            s.execute(insert(AudioItem), [
+                dict(file_path=str(p), file_name=p.name, library_root_id=root.id, is_missing=True)
+                for p in paths
+            ])
+            s.commit()
+            for path in (paths[0], paths[-1]):
+                path.touch()
+            cursor, found = 0, []
+            while cursor is not None:
+                page = health_service.get_library_health_summary(s, after_id=cursor)
+                assert page["totals"]["missing"] == page["roots"][0]["missing"] == 401
+                found.extend(item["title"] for item in page["missing_audio"])
+                cursor = page["next_missing_id"]
+            assert found == [p.name for p in paths[1:-1]]
+            for path in paths[1:-1]:
+                path.touch()
+            assert health_service.get_library_health_summary(s)["totals"]["missing"] == 0
+
+    @pytest.mark.parametrize("size", [99, 100, 101])
+    def test_duplicate_pages_cover_every_group(self, size):
+        root = self.add_library_root(self.root_path / "pairs")
+        rows = []
+        for n in range(size):
+            for k in range(2):
+                path = Path(root.path) / f"{k}-{n}.wav"
+                path.write_bytes(bytes([n]))
+                rows.append(dict(file_path=str(path), file_name=path.name, title_user=f"{n:03}",
+                                 file_size=1, duration_seconds=1, library_root_id=root.id))
+        with Session(self.engine) as s:
+            s.execute(insert(AudioItem), rows)
+            tid = health_task_service.create_health_task(s).id
+        health_service.run_health_task(self.engine, tid)
+        page = self.client.get("/library-health", headers=self.auth_headers()).json()
+        assert page["totals"]["duplicate_groups"] == size
+        groups = page["duplicate_groups"]
+        assert len(groups) == min(100, size)
+        if size > 100:
+            page = self.client.get("/library-health", params={"duplicate_offset": page["next_duplicate_offset"]},
+                                   headers=self.auth_headers()).json()
+            assert page["duplicate_offset"] == 100
+            groups.extend(page["duplicate_groups"])
+        assert page["next_duplicate_offset"] is None
+        assert [g["title"] for g in groups] == [f"{n:03}" for n in range(size)]
+
+    def test_active_task_outlives_history_window(self):
+        with Session(self.engine) as s:
+            tid = health_task_service.create_health_task(s).id
+            s.get(LibraryHealthTask, tid).status = "running"
+            s.add_all(LibraryHealthTask(status="done", task_type="duplicate_hash") for _ in range(21))
+            s.commit()
+            for mode in ("status", "panel", "full"):
+                rows = health_task_service.list_health_tasks(s, 20, mode)
+                assert len(rows) == 21 and rows[0]["id"] == tid
+            assert [row["id"] for row in health_service.get_library_health_summary(s)["active_tasks"]] == [tid]
+            assert health_task_service.cancel_health_task(s, tid)["status"] == "cancel_requested"
+            assert health_task_service.list_health_tasks(s, 1, "panel")[0]["status"] == "cancel_requested"
+            s.get(LibraryHealthTask, tid).status = "canceled"
+            s.commit()
+            assert all(r["id"] != tid for r in health_task_service.list_health_tasks(s, 20, "status"))
+
+    @pytest.mark.parametrize("phase", ["before", "after", "canceled", "other"])
+    def test_claim_failure_does_not_strand_or_steal_health_task(self, phase, monkeypatch):
+        with Session(self.engine) as s:
+            tid = health_task_service.create_health_task(s).id
+        transition = health_service.transition
+
+        def fail_once(session, *args, **kwargs):
+            monkeypatch.setattr(health_service, "transition", transition)
+            if phase == "after":
+                transition(session, *args, **kwargs)
+                session.commit()
+            if phase in ("other", "canceled"):
+                with Session(self.engine) as other:
+                    if phase == "other":
+                        transition(other, LibraryHealthTask, tid, ("pending",), status="running", started_at="other")
+                        other.commit()
+                    else:
+                        health_task_service.cancel_health_task(other, tid)
+            error = sqlite3.OperationalError("simulated I/O failure")
+            error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+            raise OperationalError(None, None, error)
+
+        monkeypatch.setattr(health_service, "transition", fail_once)
+        health_service.run_health_task(self.engine, tid)
+        with Session(self.engine) as s:
+            assert s.get(LibraryHealthTask, tid).status == {"other": "running", "canceled": "canceled"}.get(phase, "failed")
+            if phase != "other":
+                assert health_task_service.create_health_task(s).id != tid
+
+    def test_summary_avoids_loading_or_probing_healthy_recordings(self, monkeypatch):
+        root = self.add_library_root(self.root_path / "healthy")
+        with Session(self.engine) as s:
+            s.execute(insert(AudioItem), [
+                dict(file_path=str(Path(root.path) / f"{n}.wav"), file_name=f"{n}.wav", library_root_id=root.id)
+                for n in range(1000)
+            ])
+            s.commit()
+            def unexpected(*args):
+                pytest.fail("Summary should not load or probe healthy items")
+            monkeypatch.setattr(health_service, "probe_media", unexpected)
+            event.listen(s, "loaded_as_persistent", lambda session, row: unexpected() if isinstance(row, AudioItem) else None)
+            for checked in (False, True):
+                if checked:
+                    s.add(LibraryHealthTask(status="done", result_json='{"missing_audio_ids":[]}'))
+                    s.commit()
+                assert health_service.get_library_health_summary(s)["totals"]["available"] == 1000
 
     def test_full_hash_confirmation_only_reports_identical_files(self):
         root = self.add_library_root(self.root_path / "duplicates")
@@ -185,7 +350,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
             session.commit()
             session.refresh(tag)
             session.refresh(playlist)
-            transcript = Transcript(audio_id=audio.id, full_text="searchable evidence")
+            transcript = Transcript(media_version=audio.media_version, audio_id=audio.id, full_text="searchable evidence")
             session.add(transcript)
             session.commit()
             session.refresh(transcript)
@@ -348,7 +513,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
         assert stale.json()["detail"]["code"] == "health.candidate_rejected"
 
         alternate_case = Path(str(candidate).swapcase())
-        assert health_service._same_path(str(candidate), alternate_case) is (os.name == "nt")
+        assert relink_service.same_path(str(candidate), alternate_case) is (os.name == "nt")
 
     def test_relink_rolls_back_audio_and_fts_when_index_update_fails(
         self,
@@ -367,7 +532,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
             stored.is_missing = True
             session.add(stored)
             session.commit()
-            preview = health_service.preview_safe_relink(session, audio.id, str(candidate))
+            preview = relink_service.preview_safe_relink(session, audio.id, str(candidate))
 
         def fail_index(*args, **kwargs):
             raise RuntimeError("injected FTS failure")
@@ -375,7 +540,7 @@ class TestLibraryHealthApi(ApiIntegrationTest):
         monkeypatch.setattr(indexes, "refresh_indexes", fail_index)
         with Session(self.engine) as session:
             with pytest.raises(RuntimeError, match="injected FTS failure"):
-                health_service.commit_safe_relink(
+                relink_service.commit_safe_relink(
                     session,
                     audio.id,
                     str(candidate),

@@ -165,7 +165,7 @@ class TestLiteLifecycle(ApiIntegrationTest):
             "volume": "0.25",
             "playbackRate": "1.5",
             "audux.activity-center.position.v1": '{"x":12,"y":50}',
-            "audux-playback-session": '{"version":1,"audio_ids":[1,2],"current_audio_id":2}',
+            "audux-playback-session": '{"version":2,"media_versions":["a","b","a"],"audio_ids":[1,2,1],"current_audio_id":1,"current_index":2}',
         }
         assert self.request("PATCH", path, json=values).status_code == 200
         assert self.request("GET", path).json() == values
@@ -181,6 +181,8 @@ class TestLiteLifecycle(ApiIntegrationTest):
         {"playbackRate": "10"},
         {"audux.activity-center.position.v1": '{"x":1,"y":Infinity}'},
         {"audux-playback-session": '{"version":1,"audio_ids":[-1],"current_audio_id":null}'},
+        {"audux-playback-session": '{"version":2,"media_versions":["a","b"],"audio_ids":[1,2],"current_audio_id":1,"current_index":1}'},
+        {"audux-playback-session": '{"version":2,"media_versions":["a"],"audio_ids":[1],"current_audio_id":1,"current_index":1}'},
     ])
     def test_invalid_patch_is_atomic(self, invalid):
         path = "/lite/preferences"

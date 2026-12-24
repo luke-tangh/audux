@@ -2,16 +2,16 @@ import json
 from typing import Any
 
 from fastapi.responses import PlainTextResponse, Response
-from sqlalchemy import update
+from sqlalchemy import case, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ..modules.transcript.admission import stage_transcription, validated_payload
+from ..db import reserve_writer
 from ..models import (
+    audio_title,
     AgentCitation,
     AudioItem,
     OrganizationProposal,
-    OrganizationRun,
     OrganizationRunTarget,
     Transcript,
     TranscriptChapter,
@@ -19,12 +19,31 @@ from ..models import (
     TranscriptSegment,
     now_iso,
 )
+from ..modules.library.media import lock_media
 from ..modules.retrieval.indexes import stage_index_refresh
+from ..modules.transcript.chapters import validate_chapter_bounds
+from ..modules.transcript.admission import (
+    check_target,
+    require_preview,
+    stage_checked_transcription,
+    validated_payload,
+)
+from ..modules.transcript.revisions import (
+    _current_transcript,
+    _revision_issues,
+    _revision_segments,
+    retire_revision,
+)
+from ..schemas import TranscriptDeleteRequest, TranscriptTarget
+from . import deletion_preview
+from ..task_repository import get_active_task
 from .download_utils import attachment_headers, srt_time
 from .errors import ServiceError
 from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error
-from .transcript_validation_service import reconcile_validation_issues, store_validation_issues
-
+from .transcript_validation_service import (
+    reconcile_validation_issues,
+    store_validation_issues,
+)
 
 _SECRET_KEYS = {"api_key", "authorization", "token", "secret", "password"}
 
@@ -64,40 +83,12 @@ def _parsed_json(value: str | None) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _current_transcript(session: Session, audio_id: int) -> Transcript | None:
-    return session.exec(
-        select(Transcript)
-        .where(Transcript.audio_id == audio_id)
-        .where(Transcript.is_current.is_(True))
-    ).first()
-
-
-def _revision_segments(session: Session, transcript_id: int) -> list[TranscriptSegment]:
-    return list(
-        session.exec(
-            select(TranscriptSegment)
-            .where(TranscriptSegment.transcript_id == transcript_id)
-            .order_by(TranscriptSegment.segment_index)
-        ).all()
-    )
-
-
 def _revision_chapters(session: Session, transcript_id: int) -> list[TranscriptChapter]:
     return list(
         session.exec(
             select(TranscriptChapter)
             .where(TranscriptChapter.transcript_id == transcript_id)
             .order_by(TranscriptChapter.chapter_index)
-        ).all()
-    )
-
-
-def _revision_issues(session: Session, transcript_id: int) -> list[TranscriptIssue]:
-    return list(
-        session.exec(
-            select(TranscriptIssue)
-            .where(TranscriptIssue.transcript_id == transcript_id)
-            .order_by(TranscriptIssue.created_at, TranscriptIssue.id)
         ).all()
     )
 
@@ -140,7 +131,11 @@ def _revision_payload(session: Session, transcript: Transcript) -> dict:
 
 def enqueue_transcribe(session: Session, audio_id: int, fingerprint: str | None = None):
     try:
-        task = stage_transcription(session, audio_id, validated_payload(session, fingerprint=fingerprint) if fingerprint else None)
+        reserve_writer(session)
+        audio, path = check_target(session, audio_id)
+        payload = validated_payload(session)
+        expected = require_preview(session, audio, path, payload, fingerprint)
+        task = stage_checked_transcription(session, audio, payload, expected, path)
         session.commit()
     except ServiceError as error:
         if error.code == "audio.file_missing":
@@ -199,7 +194,7 @@ def export_transcript_response(
     if not transcript:
         raise ServiceError(404, "Transcript not found")
     segments = _revision_segments(session, int(transcript.id))
-    base_name = audio.title_user or audio.title_original or audio.file_name
+    base_name = audio_title(audio)
 
     if format == "json":
         data = {"audio": audio.model_dump(), **_revision_payload(session, transcript)}
@@ -226,21 +221,26 @@ def export_transcript_response(
     )
 
 
-def _supersede_current_issues(session: Session, transcript_id: int, timestamp: str) -> None:
-    for issue in _revision_issues(session, transcript_id):
-        if issue.status == "open":
-            issue.status = "resolved"
-            issue.closed_reason = "revision_superseded"
-            issue.updated_at = timestamp
-            session.add(issue)
-
-
 def _invalidate_analysis(session: Session, audio: AudioItem) -> None:
     # Keep historical task output but remove the derived search/display value.
     # An explicit UPDATE also clears a result published since this session loaded.
     session.execute(
-        update(AudioItem).where(AudioItem.id == audio.id).values(description_ai=None)
+        update(AudioItem)
+        .where(AudioItem.id == audio.id)
+        .values(
+            description_ai=None,
+            analysis_task_id=None,
+            analysis_attempt=None,
+            ai_status=case((AudioItem.ai_status == "done", "none"), else_=AudioItem.ai_status),
+        )
     )
+
+
+def _require_target(audio: AudioItem, current: Transcript | None, target: TranscriptTarget) -> None:
+    if target.media_version != audio.media_version:
+        raise ServiceError(409, "Recording changed. Reload before editing.", "audio.media_changed")
+    if target.expected_revision_id != (current.id if current else None):
+        raise ServiceError(409, "The current transcript changed", "transcript.revision_conflict")
 
 
 def create_transcript_revision(
@@ -257,8 +257,19 @@ def create_transcript_revision(
     glossary_version: str | None = None,
     quality_metrics: dict | None = None,
     expected_updated_at: str | None = None,
+    publishing_task_id: int | None = None,
+    expected_target: TranscriptTarget | None = None,
 ) -> Transcript:
+    lock_media(session, audio, editable=publishing_task_id is None)
+    active = get_active_task(session, int(audio.id), "transcribe")
+    if publishing_task_id is not None:
+        if not active or active.id != publishing_task_id or active.status != "running":
+            raise ServiceError(409, "Transcription no longer running")
+    elif active:
+        raise ServiceError(409, "Transcript cannot be edited while transcription is active")
     current = _current_transcript(session, int(audio.id))
+    if expected_target is not None:
+        _require_target(audio, current, expected_target)
     if expected_updated_at is not None and (
         current is None or current.updated_at != expected_updated_at
     ):
@@ -268,31 +279,22 @@ def create_transcript_revision(
         )
 
     timestamp = now_iso()
-    if current:
-        from .organization_run_service import finish_empty_review
-
-        affected_runs = set()
-        for proposal in session.exec(
-            select(OrganizationProposal)
-            .where(OrganizationProposal.source_transcript_id == current.id)
-            .where(OrganizationProposal.status.in_(["pending", "accepted"]))
-        ).all():
-            proposal.status = "stale"
-            proposal.updated_at = timestamp
-            session.add(proposal)
-            affected_runs.add(proposal.run_id)
-        for run_id in affected_runs:
-            run = session.get(OrganizationRun, run_id)
-            if run and run.status == "awaiting_review":
-                finish_empty_review(session, run)
-        current.is_current = False
-        current.updated_at = timestamp
-        session.add(current)
-        _supersede_current_issues(session, int(current.id), timestamp)
-
+    retire_revision(session, current, timestamp)
+    last = (
+        current.revision_number
+        if current
+        else session.exec(
+            select(Transcript.revision_number)
+            .where(Transcript.audio_id == audio.id)
+            .order_by(Transcript.revision_number.desc())
+            .limit(1)
+        ).first()
+        or 0
+    )
     revision = Transcript(
         audio_id=int(audio.id),
-        revision_number=(current.revision_number + 1 if current else 1),
+        media_version=audio.media_version,
+        revision_number=last + 1,
         parent_revision_id=int(current.id) if current and current.id is not None else None,
         is_current=True,
         source_type=source_type,
@@ -312,6 +314,23 @@ def create_transcript_revision(
     session.flush()
     if revision.id is None:
         raise ServiceError(500, "Failed to create transcript revision")
+
+    if current and source_type in {"agent", "manual"} and segments:
+        old = _revision_segments(session, int(current.id))
+        if [(s.start_seconds, s.end_seconds) for s in old] == [
+            (s["start_seconds"], s["end_seconds"]) for s in segments
+        ]:
+            for chapter in _revision_chapters(session, int(current.id)):
+                session.add(
+                    TranscriptChapter(
+                        transcript_id=revision.id,
+                        chapter_index=chapter.chapter_index,
+                        title=chapter.title,
+                        start_seconds=chapter.start_seconds,
+                        end_seconds=chapter.end_seconds,
+                        source_type=chapter.source_type,
+                    )
+                )
 
     stored_segments: list[TranscriptSegment] = []
     for segment in segments:
@@ -348,6 +367,7 @@ def save_transcript(session: Session, audio_id: int, payload) -> dict:
         revision = create_transcript_revision(
             session,
             audio,
+            expected_target=payload,
             language=payload.language,
             full_text=normalized_text,
             model_name=payload.model_name,
@@ -495,6 +515,7 @@ def update_transcript_segments(
 
 
 def revalidate_transcript(session: Session, audio_id: int) -> dict:
+    reserve_writer(session)
     audio = session.get(AudioItem, audio_id)
     revision = _current_transcript(session, audio_id)
     if not audio or not revision:
@@ -533,17 +554,33 @@ def transcript_diagnostic_summary(session: Session, audio_id: int) -> dict:
     }
 
 
+def _check_entry(revision: Transcript | None, row: TranscriptIssue | TranscriptChapter, version) -> None:
+    if (not revision or revision.id != version.expected_revision_id or row.transcript_id != revision.id
+            or row.updated_at != version.expected_updated_at):
+        raise ServiceError(409, "Transcript entry has changed. Reload before editing.", "transcript.conflict")
+
+
 def update_transcript_issue(
     session: Session,
     audio_id: int,
     issue_id: int,
     payload,
 ) -> dict:
+    reserve_writer(session)
     issue = session.get(TranscriptIssue, issue_id)
     if not issue or issue.audio_id != audio_id:
         raise ServiceError(404, "Transcript issue not found")
+    _check_entry(_current_transcript(session, audio_id), issue, payload)
     if payload.status != "open" and not (payload.closed_reason or "").strip():
         raise ServiceError(400, "A close reason is required")
+    if payload.status == "open" and session.exec(select(TranscriptIssue.id).where(
+        TranscriptIssue.transcript_id == issue.transcript_id,
+        TranscriptIssue.code == issue.code,
+        TranscriptIssue.segment_id == issue.segment_id,
+        TranscriptIssue.id != issue.id,
+        TranscriptIssue.status == "open",
+    )).first() is not None:
+        raise ServiceError(409, "This issue is already open.", "transcript.conflict")
     issue.status = payload.status
     issue.closed_reason = payload.closed_reason.strip() if payload.closed_reason else None
     issue.updated_at = now_iso()
@@ -551,17 +588,6 @@ def update_transcript_issue(
     session.commit()
     session.refresh(issue)
     return _issue_payload(issue)
-
-
-def _validate_chapter_bounds(
-    audio: AudioItem,
-    start_seconds: float,
-    end_seconds: float,
-) -> None:
-    if end_seconds <= start_seconds:
-        raise ServiceError(400, "Chapter end must be after its start")
-    if audio.duration_seconds is not None and end_seconds > audio.duration_seconds + 0.05:
-        raise ServiceError(400, "Chapter exceeds audio duration")
 
 
 def _reindex_chapters(session: Session, transcript_id: int) -> None:
@@ -579,13 +605,14 @@ def _reindex_chapters(session: Session, transcript_id: int) -> None:
 
 
 def create_chapter(session: Session, audio_id: int, payload) -> TranscriptChapter:
+    reserve_writer(session)
     audio = session.get(AudioItem, audio_id)
     revision = _current_transcript(session, audio_id)
     if not audio or not revision:
         raise ServiceError(404, "Transcript not found")
     if revision.id != payload.expected_revision_id:
         raise ServiceError(409, "Transcript revision changed before chapter creation")
-    _validate_chapter_bounds(audio, payload.start_seconds, payload.end_seconds)
+    validate_chapter_bounds(audio, payload.start_seconds, payload.end_seconds)
     chapter = TranscriptChapter(
         transcript_id=int(revision.id),
         chapter_index=len(_revision_chapters(session, int(revision.id))),
@@ -608,15 +635,17 @@ def update_chapter(
     chapter_id: int,
     payload,
 ) -> TranscriptChapter:
+    reserve_writer(session)
     audio = session.get(AudioItem, audio_id)
     revision = _current_transcript(session, audio_id)
     chapter = session.get(TranscriptChapter, chapter_id)
-    if not audio or not revision or not chapter or chapter.transcript_id != revision.id:
+    if not audio or not chapter:
         raise ServiceError(404, "Current transcript chapter not found")
+    _check_entry(revision, chapter, payload)
     title = payload.title.strip() if payload.title is not None else chapter.title
     start = payload.start_seconds if payload.start_seconds is not None else chapter.start_seconds
     end = payload.end_seconds if payload.end_seconds is not None else chapter.end_seconds
-    _validate_chapter_bounds(audio, start, end)
+    validate_chapter_bounds(audio, start, end)
     chapter.title = title
     chapter.start_seconds = start
     chapter.end_seconds = end
@@ -629,11 +658,13 @@ def update_chapter(
     return chapter
 
 
-def delete_chapter(session: Session, audio_id: int, chapter_id: int) -> dict:
+def delete_chapter(session: Session, audio_id: int, chapter_id: int, payload) -> dict:
+    reserve_writer(session)
     revision = _current_transcript(session, audio_id)
     chapter = session.get(TranscriptChapter, chapter_id)
-    if not revision or not chapter or chapter.transcript_id != revision.id:
+    if not chapter:
         raise ServiceError(404, "Current transcript chapter not found")
+    _check_entry(revision, chapter, payload)
     transcript_id = chapter.transcript_id
     session.delete(chapter)
     session.flush()
@@ -643,10 +674,13 @@ def delete_chapter(session: Session, audio_id: int, chapter_id: int) -> dict:
 
 
 def merge_chapters(session: Session, audio_id: int, payload) -> TranscriptChapter:
+    reserve_writer(session)
     revision = _current_transcript(session, audio_id)
     if not revision:
         raise ServiceError(404, "Transcript not found")
-    ids = list(dict.fromkeys(payload.chapter_ids))
+    if revision.id != payload.expected_revision_id:
+        raise ServiceError(409, "Transcript changed before merge", "transcript.conflict")
+    ids = list(payload.chapter_versions)
     chapters = list(
         session.exec(
             select(TranscriptChapter)
@@ -654,8 +688,10 @@ def merge_chapters(session: Session, audio_id: int, payload) -> TranscriptChapte
             .where(TranscriptChapter.id.in_(ids))
         ).all()
     )
-    if len(chapters) != len(ids):
-        raise ServiceError(404, "One or more current transcript chapters were not found")
+    if len(chapters) != len(ids) or any(
+        chapter.updated_at != payload.chapter_versions[chapter.id] for chapter in chapters
+    ):
+        raise ServiceError(409, "Chapters changed before merge", "transcript.conflict")
     chapters.sort(key=lambda row: row.start_seconds)
     merged = TranscriptChapter(
         transcript_id=int(revision.id),
@@ -676,12 +712,15 @@ def merge_chapters(session: Session, audio_id: int, payload) -> TranscriptChapte
     return merged
 
 
-def delete_transcript(session: Session, audio_id: int) -> dict:
+def delete_transcript(session: Session, audio_id: int, target: TranscriptDeleteRequest) -> dict:
+    reserve_writer(session)
     audio = session.get(AudioItem, audio_id)
     if not audio:
         raise ServiceError(404, "Audio not found")
-    if audio.transcript_status in BUSY_AUDIO_TASK_STATUSES:
+    if audio.transcript_status in BUSY_AUDIO_TASK_STATUSES or get_active_task(session, audio_id, "transcribe"):
         raise ServiceError(409, "Transcript cannot be deleted while transcription is active")
+    _require_target(audio, _current_transcript(session, audio_id), target)
+    deletion_preview.check_revision(deletion_preview.transcript(session, audio_id), target.expected_revision)
     revisions = session.exec(
         select(Transcript).where(Transcript.audio_id == audio_id)
     ).all()

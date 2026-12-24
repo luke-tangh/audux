@@ -8,6 +8,7 @@ import OverviewTab from "./OverviewTab";
 
 const audio = {
   id: 1,
+  media_version: "fixture", cover_revision: "cover",
   file_path: "/library/episode.mp3",
   file_name: "episode.mp3",
   file_ext: "mp3",

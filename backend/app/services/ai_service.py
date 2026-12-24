@@ -5,31 +5,40 @@ from typing import Optional
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from ..asr_config import parse_task_input_payload
-from ..modules.transcript.admission import check_target, validated_payload
 from ..ai_client import (
     call_openai_compatible_chat,
     get_ai_message_content,
     list_openai_compatible_models,
     probe_openai_compatible_capabilities,
 )
+from ..db import reserve_writer
 from ..local_security import (
     _llm_privacy_warning,
     ensure_llm_endpoint_allowed,
 )
-from ..logger import get_logger
-from ..models import AITask, AudioItem, Setting, now_iso
+from ..models import AITask, AudioItem
+from ..modules.jobs import analysis, confirmations
+from ..modules.jobs.inputs import check_media
+from ..modules.transcript.admission import (
+    check_target,
+    require_preview,
+    transcription_inputs,
+    validated_payload,
+)
 from ..schemas import LLMModelDiscoveryConfig
-from ..task_repository import ActiveTaskConflict, get_active_task, request_task_cancel, stage_retry
+from ..settings_reader import ProviderSettings
+from ..task_repository import (
+    ActiveTaskConflict,
+    get_active_task,
+    request_task_cancel,
+    stage_retry,
+)
 from .errors import ServiceError
 from .settings_service import validate_llm_endpoint
-from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error
+from .task_state import BUSY_AUDIO_TASK_STATUSES, is_unique_constraint_error, parse_task_payload
 
 
-logger = get_logger(__name__)
-
-
-def _probe_endpoint(session: Session, requested: str) -> str:
+def _probe_endpoint(session: ProviderSettings, requested: str) -> str:
     endpoint = validate_llm_endpoint(requested)
     if not endpoint:
         raise ServiceError(400, "endpoint is required", "ai.endpoint_required")
@@ -37,8 +46,8 @@ def _probe_endpoint(session: Session, requested: str) -> str:
         return endpoint
 
     # Remote probes must use the exact provider authorized in settings.
-    saved = session.get(Setting, "llm.endpoint")
-    allowed = validate_llm_endpoint(saved.value) if saved and saved.value else ""
+    saved = session.values.get("llm.endpoint")
+    allowed = validate_llm_endpoint(saved) if saved else ""
     if not allowed or allowed != endpoint:
         raise ServiceError(
             400, "Save and allow the remote LLM endpoint before testing it.",
@@ -47,14 +56,21 @@ def _probe_endpoint(session: Session, requested: str) -> str:
     return allowed
 
 
+def _probe_key(session: ProviderSettings, endpoint: str, supplied: str | None) -> str | None:
+    if supplied:
+        return supplied
+    return session.values.get("llm.api_key") if session.values.get("llm.endpoint") == endpoint else None
+
+
 async def discover_llm_models(session: Session, payload: LLMModelDiscoveryConfig) -> dict:
-    endpoint = _probe_endpoint(session, payload.endpoint)
+    settings = ProviderSettings.read(session, "llm")
+    endpoint = _probe_endpoint(settings, payload.endpoint)
     warning = _llm_privacy_warning(endpoint)
 
     try:
         models = await list_openai_compatible_models(
             endpoint=endpoint,
-            api_key=payload.api_key or None,
+            api_key=_probe_key(settings, endpoint, payload.api_key),
             timeout=payload.timeout,
         )
     except Exception as error:
@@ -73,7 +89,8 @@ async def discover_llm_models(session: Session, payload: LLMModelDiscoveryConfig
     }
 
 
-def enqueue_analyze(session: Session, audio_id: int) -> dict:
+def enqueue_analyze(session: Session, audio_id: int, fingerprint: str) -> dict:
+    reserve_writer(session)
     audio = session.get(AudioItem, audio_id)
     if not audio:
         raise ServiceError(404, "Audio not found")
@@ -84,30 +101,12 @@ def enqueue_analyze(session: Session, audio_id: int) -> dict:
     if get_active_task(session, audio_id, "analyze"):
         raise ServiceError(409, "Analyze task is already pending, running or canceling")
 
-    endpoint = session.get(Setting, "llm.endpoint")
-    model_name = session.get(Setting, "llm.model_name")
-
-    if not endpoint or not endpoint.value or not model_name or not model_name.value:
-        raise ServiceError(400, "LLM endpoint or model_name is not configured")
-
-    warning = ensure_llm_endpoint_allowed(session, endpoint.value)
-    if warning:
-        logger.warning("Analyze uses non-local LLM endpoint: %s", endpoint.value)
-
-    task = AITask(
-        audio_id=audio_id,
-        task_type="analyze",
-        status="pending",
-        input_payload=json.dumps({}, ensure_ascii=False),
-        updated_at=now_iso(),
+    payload = {**analysis.destination(session), "source": analysis.current_source(session, audio)}
+    confirmations.consume(
+        session, "single_analysis", fingerprint, analysis.fingerprint(audio, payload), "ai.provider_changed"
     )
-
-    audio.ai_status = "pending"
-    audio.updated_at = now_iso()
-
-    session.add(audio)
-    session.add(task)
-
+    warning = _llm_privacy_warning(payload["llm"]["endpoint"])
+    task = analysis.stage(session, audio, payload)
     try:
         session.commit()
     except IntegrityError as e:
@@ -134,15 +133,17 @@ async def test_llm_config(session: Session, payload) -> dict:
     if not payload.endpoint or not payload.model_name:
         raise ServiceError(400, "endpoint and model_name are required")
 
-    endpoint = _probe_endpoint(session, payload.endpoint)
+    settings = ProviderSettings.read(session, "llm")
+    endpoint = _probe_endpoint(settings, payload.endpoint)
     warning = _llm_privacy_warning(endpoint)
 
+    revision = settings.revision
     try:
         started_at = time.perf_counter()
         response = await call_openai_compatible_chat(
             endpoint=endpoint,
             model_name=payload.model_name,
-            api_key=payload.api_key or None,
+            api_key=_probe_key(settings, endpoint, payload.api_key),
             timeout=payload.timeout,
             max_tokens=payload.max_tokens or 64,
             temperature=payload.temperature if payload.temperature is not None else 0,
@@ -159,10 +160,13 @@ async def test_llm_config(session: Session, payload) -> dict:
         )
 
         content = get_ai_message_content(response)
+        settings = ProviderSettings.read(session, "llm")
+        settings.require(revision)
+        _probe_endpoint(settings, endpoint)
         capabilities = await probe_openai_compatible_capabilities(
             endpoint=endpoint,
             model_name=payload.model_name,
-            api_key=payload.api_key or None,
+            api_key=_probe_key(settings, endpoint, payload.api_key),
             timeout=payload.timeout,
         )
         latency_ms = round((time.perf_counter() - started_at) * 1000)
@@ -217,10 +221,18 @@ def get_ai_task(session: Session, task_id: int) -> AITask:
     return task
 
 
-def retry_ai_task(session: Session, task_id: int, fingerprint: str | None = None) -> AITask:
-    task = session.get(AITask, task_id)
-    if not task:
-        raise ServiceError(404, "Task not found")
+def _current_attempt(session: Session, task_id: int, expected_attempt: int) -> AITask:
+    reserve_writer(session)
+    task = get_ai_task(session, task_id)
+    if task.retry_count != expected_attempt:
+        raise ServiceError(409, "Task attempt changed", "ai.attempt_changed")
+    return task
+
+
+def retry_ai_task(
+    session: Session, task_id: int, fingerprint: str | None = None, *, expected_attempt: int
+) -> AITask:
+    task = _current_attempt(session, task_id, expected_attempt)
 
     if task.status not in ["failed", "canceled"]:
         raise ServiceError(400, "Only failed/canceled task can be retried")
@@ -228,22 +240,20 @@ def retry_ai_task(session: Session, task_id: int, fingerprint: str | None = None
     if get_active_task(session, task.audio_id, task.task_type, exclude_task_id=task.id):
         raise ServiceError(409, "Another task is already active")
 
-    if task.task_type == "analyze":
-        endpoint = session.get(Setting, "llm.endpoint")
-        model_name = session.get(Setting, "llm.model_name")
-
-        if not endpoint or not endpoint.value or not model_name or not model_name.value:
-            raise ServiceError(400, "LLM endpoint or model_name is not configured")
-
-        warning = ensure_llm_endpoint_allowed(session, endpoint.value)
-        if warning:
-            logger.warning("Retry analyze uses non-local LLM endpoint: %s", endpoint.value)
-
     input_payload = task.input_payload
     if task.task_type == "transcribe":
-        check_target(session, task.audio_id)
-        payload = validated_payload(session, parse_task_input_payload(input_payload), fingerprint=fingerprint)
-        input_payload = json.dumps(payload, ensure_ascii=False)
+        audio, path = check_target(session, task.audio_id)
+        saved = parse_task_payload(input_payload)
+        payload = validated_payload(session, saved)
+        check_media(audio, saved)
+        expected = require_preview(session, audio, path, payload, fingerprint, task)
+        input_payload = json.dumps(transcription_inputs(session, audio, payload, expected, path=path), ensure_ascii=False)
+    else:
+        previous = parse_task_payload(input_payload)
+        audio = session.get(AudioItem, task.audio_id)
+        check_media(audio, previous)
+        analysis.require_source(previous.get("source"), analysis.current_source(session, audio))
+        analysis.destination(session, expected_revision=previous.get("provider_revision", ""))
 
     try:
         stage_retry(session, task, input_payload)
@@ -258,7 +268,8 @@ def retry_ai_task(session: Session, task_id: int, fingerprint: str | None = None
     return task
 
 
-def cancel_ai_task(session: Session, task_id: int) -> AITask:
+def cancel_ai_task(session: Session, task_id: int, expected_attempt: int) -> AITask:
+    _current_attempt(session, task_id, expected_attempt)
     task = request_task_cancel(session, task_id)
     if not task:
         raise ServiceError(404, "Task not found")

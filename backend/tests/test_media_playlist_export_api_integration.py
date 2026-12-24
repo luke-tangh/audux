@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from sqlmodel import Session, select
@@ -39,12 +40,13 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         position = self.client.post(
             f"/audio-items/{self.first.id}/playback-position",
             headers=headers,
-            json={"last_position_seconds": 37.5},
+            json={"media_version": self.first.media_version, "last_position_seconds": 37.5},
         )
         assert position.status_code == 200, position.text
 
         counted = self.client.post(
             f"/audio-items/{self.first.id}/play-count",
+            json={"media_version": self.first.media_version},
             headers=headers,
         )
         assert counted.status_code == 200, counted.text
@@ -54,14 +56,14 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
             assert stored.last_position_seconds == 37.5
             assert stored.play_count == 1
             assert stored.last_played_at is not None
-            media = audio_media_service.get_audio_file_response(session, self.first.id)
+            media = audio_media_service.get_audio_file_response(session, self.first.id, self.first.media_version)
             assert media.path == str(self.library / "first.mp3")
             assert media.media_type == "audio/mpeg"
             assert (self.library / "first.mp3").read_bytes() == b"test-audio-content"
 
         (self.library / "first.mp3").unlink()
         missing = self.client.get(
-            f"/audio-items/{self.first.id}/file",
+            f"/audio-items/{self.first.id}/file", params=self.media_params(self.first.id),
             headers=self.auth_headers(),
         )
         assert missing.status_code == 404, missing.text
@@ -82,7 +84,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         response = self.client.post(
             f"/audio-items/{self.first.id}/playback-position",
             headers=self.auth_headers(include_client=True),
-            json=payload,
+            json={"media_version": self.first.media_version, **payload},
         )
         assert response.status_code == 422
 
@@ -93,6 +95,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         headers = self.auth_headers(include_client=True)
         unsupported = self.client.post(
             f"/audio-items/{self.first.id}/cover",
+            params=self.cover_params(self.first.id),
             headers=headers,
             files={"file": ("cover.txt", b"not-image", "text/plain")},
         )
@@ -101,6 +104,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
 
         empty = self.client.post(
             f"/audio-items/{self.first.id}/cover",
+            params=self.cover_params(self.first.id),
             headers=headers,
             files={"file": ("cover.png", b"", "image/png")},
         )
@@ -109,11 +113,12 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
 
         uploaded = self.client.post(
             f"/audio-items/{self.first.id}/cover",
+            params=self.cover_params(self.first.id),
             headers=headers,
             files={"file": ("cover.png", b"png-cover-bytes", "image/png")},
         )
         assert uploaded.status_code == 200, uploaded.text
-        cover_path = self.cover_dir / f"audio_{self.first.id}.png"
+        cover_path = self.cover_dir / Path(uploaded.json()["cover_path"]).name
         assert uploaded.json()["cover_source"] == "user"
         assert cover_path.read_bytes() == b"png-cover-bytes"
 
@@ -125,6 +130,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{self.first.id}/cover",
+            params=self.cover_params(self.first.id),
             headers=headers,
         )
         assert deleted.status_code == 200, deleted.text
@@ -140,7 +146,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
             session.refresh(tag)
             session.refresh(playlist)
 
-            transcript = Transcript(audio_id=self.first.id, full_text="text")
+            transcript = Transcript(media_version=self.first.media_version, audio_id=self.first.id, full_text="text")
             session.add(transcript)
             session.commit()
             session.refresh(transcript)
@@ -168,6 +174,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{self.first.id}",
+            json=self.deletion_params(f"/audio-items/{self.first.id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
@@ -195,6 +202,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/audio-items/{self.second.id}?delete_file=true",
+            json=self.deletion_params(f"/audio-items/{self.second.id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
@@ -207,31 +215,24 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
             second = session.get(AudioItem, self.second.id)
             second.description_ai = "Existing description"
             second.language = "en"
-            session.add_all([first, second])
-            session.add_all(
-                [
-                    AITask(
-                        audio_id=self.first.id,
-                        task_type="analyze",
-                        status="done",
-                        output_payload=json.dumps(
-                            {
-                                "description": "Useful summary",
-                                "tags": [" topic ", "", 3],
-                                "language": "zh",
-                            }
-                        ),
-                        created_at="2026-08-10T00:00:00Z",
-                    ),
-                    AITask(
-                        audio_id=self.first.id,
-                        task_type="analyze",
-                        status="done",
-                        output_payload=json.dumps({"tags": "not-a-list"}),
-                        created_at="2026-08-10T01:00:00Z",
-                    ),
-                ]
+            from app.modules.jobs import analysis
+
+            first.description_ai = "Useful summary"
+            current = AITask(
+                audio_id=first.id, task_type="analyze", status="done",
+                output_payload=json.dumps({
+                    "description": first.description_ai,
+                    "published_metadata": analysis.digest(analysis.metadata(first)),
+                    "tags": [" topic ", "", 3],
+                    "language": "zh",
+                }),
             )
+            session.add(current)
+            session.flush()
+            first.analysis_task_id = current.id
+            first.analysis_attempt = current.retry_count
+            session.add(AITask(audio_id=first.id, task_type="analyze", status="done",
+                               output_payload=json.dumps({"tags": "not-a-list"})))
             session.commit()
 
         suggestions = self.client.get(
@@ -250,7 +251,9 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
         assert defaults.status_code == 200, defaults.text
         assert defaults.json() == {
             "task_id": None,
-            "description": "Existing description",
+            "description": None,
+            "attempt": None,
+            "media_version": self.second.media_version,
             "tags": [],
             "language": "en",
             "raw_content": None,
@@ -271,7 +274,7 @@ class TestMediaPlaylistExportApi(ApiIntegrationTest):
             added = self.client.post(
                 f"/playlists/{playlist_id}/items",
                 headers=headers,
-                json={"audio_id": audio_id},
+                json={"audio_id": audio_id, **self.media_params(audio_id)},
             )
             assert added.status_code == 200, added.text
             item_ids.append(added.json()["id"])

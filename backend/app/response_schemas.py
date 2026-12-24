@@ -4,13 +4,50 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from .modules.library.media import cover_revision as cover_version
 
 
 class ResponseModel(BaseModel):
     # Response contracts require their documented fields while preserving
     # additive fields already returned by v1 services.
     model_config = ConfigDict(from_attributes=True, extra="allow")
+
+
+class DeletionPreview(ResponseModel):
+    name: str
+    entry_count: int
+    revision: str
+
+
+class OrganizationDeletionPreview(ResponseModel):
+    attempt: int
+    proposal_count: int
+    audit_count: int
+    revision: str
+
+
+class TranscriptDeletionPreview(DeletionPreview):
+    media_version: str
+    expected_revision_id: int | None
+    chapter_count: int
+
+
+class AudioDeletionPreview(DeletionPreview):
+    media_version: str
+    transcript_count: int
+
+
+class PublicSetting(ResponseModel):
+    key: str
+    value: str
+    updated_at: str
+
+
+class ProviderSectionResponse(ResponseModel):
+    revision: str
+    items: list[PublicSetting]
 
 
 class TagResponse(ResponseModel):
@@ -40,6 +77,15 @@ class AudioTaskStatusResponse(ResponseModel):
 
 
 class AudioItemResponse(ResponseModel):
+    archive_root_id: int | None = None
+    archive_locator: str | None = None
+
+    @computed_field
+    @property
+    def cover_revision(self) -> str:
+        return cover_version(self.cover_path)
+
+    media_version: str
     id: int
     file_path: str
     file_name: str
@@ -102,6 +148,8 @@ class AudioFacetsResponse(ResponseModel):
 
 
 class PaginatedAudioItemsResponse(ResponseModel):
+    result_revision: str
+    page_revision: str
     items: list[AudioItemResponse]
     total: int
     limit: int
@@ -125,6 +173,7 @@ class PlaybackQueueResponse(ResponseModel):
 
 
 class PlaybackEventResponse(ResponseModel):
+    media_version: str
     id: int
     audio_id: int
     started_at: str
@@ -143,6 +192,29 @@ class OkResponse(ResponseModel):
 class BatchAudioErrorResponse(ResponseModel):
     audio_id: int
     error: str
+
+
+class AnalysisPreview(ResponseModel):
+    limits: dict[str, int]
+    endpoint: str
+    model_name: str
+    fingerprint: str
+
+
+class BatchMemberPreview(ResponseModel):
+    audio_id: int
+    title: str
+
+
+class BatchPreviewResponse(ResponseModel):
+    sample: list[BatchMemberPreview]
+    limits: dict[str, int] = Field(default_factory=dict)
+    batch_id: str
+    count: int
+    skipped: dict[str, int]
+    endpoint: str
+    model_name: str
+    chunking_enabled: bool
 
 
 class BatchTaskResponse(ResponseModel):
@@ -166,6 +238,8 @@ class BatchOrganizationResponse(ResponseModel):
 
 
 class AISuggestionsResponse(ResponseModel):
+    media_version: str
+    attempt: int | None = None
     task_id: int | None = None
     description: str | None = None
     tags: list[str]
@@ -304,6 +378,9 @@ class ToolSchemasResponse(ResponseModel):
 
 
 class AsrUploadPreview(ResponseModel):
+    audio_id: int
+    title: str
+    revision_id: int | None
     endpoint: str
     model_name: str
     chunking_enabled: bool
@@ -380,6 +457,8 @@ class LibraryRootDeleteResponse(OkResponse):
 
 
 class ActivityItemResponse(ResponseModel):
+    attempt: int | None = None
+    retry_count: int | None = None
     id: str
     source: str
     source_id: int | None = None
@@ -458,6 +537,7 @@ class LibraryHealthRootResponse(ResponseModel):
 
 
 class MissingAudioHealthItemResponse(ResponseModel):
+    needs_rescan: bool = False
     id: int
     title: str
     file_path: str
@@ -483,6 +563,10 @@ class LibraryHealthSummaryResponse(ResponseModel):
     roots: list[LibraryHealthRootResponse]
     totals: LibraryHealthTotalsResponse
     missing_audio: list[MissingAudioHealthItemResponse]
+    missing_snapshot: str | None = None
+    next_missing_id: int | None = None
+    duplicate_offset: int = 0
+    next_duplicate_offset: int | None = None
     duplicate_groups: list[LibraryDuplicateGroupResponse]
     active_tasks: list[LibraryHealthTaskResponse]
     latest_task: LibraryHealthTaskResponse | None = None
@@ -514,6 +598,7 @@ class SafeRelinkCandidateResponse(ResponseModel):
 class SafeRelinkCandidatesResponse(ResponseModel):
     audio: MissingAudioHealthItemResponse
     candidates: list[SafeRelinkCandidateResponse]
+    next_offset: int | None = None
 
 
 class SafeRelinkPreviewAudioResponse(ResponseModel):
@@ -539,8 +624,9 @@ class SafeRelinkImpactsResponse(ResponseModel):
 
 class SafeRelinkConfirmationResponse(ResponseModel):
     expected_audio_updated_at: str
+    expected_candidate_revision: str
     expected_file_size: int
-    expected_mtime_ns: int
+    expected_mtime_ns: str
 
 
 class SafeRelinkPreviewResponse(ResponseModel):
@@ -582,6 +668,7 @@ class SavedViewDefinitionResponse(ResponseModel):
 
 
 class SavedViewResponse(ResponseModel):
+    query_revision: str
     id: int
     name: str
     schema_version: int
@@ -678,6 +765,7 @@ class AgentScopeResponse(ResponseModel):
 
 
 class AgentCitationResponse(ResponseModel):
+    media_version: str
     evidence_kind: Literal["segment", "text", "metadata"] = "metadata"
     id: int
     run_id: int
@@ -757,7 +845,20 @@ class AgentRunResponse(ResponseModel):
     operation_plan: AgentOperationPlanResponse | None = None
 
 
-class AgentConversationResponse(ResponseModel):
+class AgentScopeMemberPreview(ResponseModel):
+    audio_id: int
+    title: str
+    media_version: str
+
+
+class AgentScopePreview(ResponseModel):
+    scope_label: str
+    scope_audio_count: int
+    scope_revision: str
+    members: list[AgentScopeMemberPreview]
+
+
+class AgentConversationSummary(ResponseModel):
     id: int
     title: str
     scope: AgentScopeResponse
@@ -765,11 +866,20 @@ class AgentConversationResponse(ResponseModel):
     scope_audio_count: int
     created_at: str
     updated_at: str
+
+
+class AgentConversationResponse(AgentConversationSummary):
+    scope_review_required: bool
+    has_older_messages: bool = False
+    scope_revision: str
+    scope_members: list[AgentScopeMemberPreview] | None = None
+    scope_error: str | None = None
     messages: list[AgentMessageResponse] | None = None
     runs: list[AgentRunResponse] | None = None
 
 
 class OrganizationPreviewResponse(ResponseModel):
+    members: list[AgentScopeMemberPreview]
     target_ids: list[int]
     asr_ids: list[int]
     llm_ids: list[int]
@@ -803,6 +913,9 @@ class OrganizationRunStepResponse(ResponseModel):
 
 
 class OrganizationProposalResponse(ResponseModel):
+    title_changed: bool = False
+    evidence_media_version: str | None = None
+    review_revision: str | None = None
     id: int
     run_id: int
     audio_id: int
@@ -825,6 +938,7 @@ class OrganizationProposalResponse(ResponseModel):
 
 
 class OrganizationProposalPage(ResponseModel):
+    review_revision: str
     items: list[OrganizationProposalResponse]
     total: int
     offset: int
@@ -850,7 +964,19 @@ class OrganizationAuditEventResponse(ResponseModel):
     created_at: str
 
 
+class OrganizationFailurePage(ResponseModel):
+    items: list[OrganizationRunTargetResponse]
+    counts: dict[str, int]
+    total: int
+    offset: int
+    limit: int
+
+
 class OrganizationRunResponse(ResponseModel):
+    attempt: int
+    can_retry: bool
+    review_revision: str | None = None
+    failure_counts: dict[str, int] | None = None
     id: int
     status: str
     current_stage: str
@@ -870,6 +996,7 @@ class OrganizationRunResponse(ResponseModel):
     steps: list[OrganizationRunStepResponse] | None = None
     targets: list[OrganizationRunTargetResponse] | None = None
     proposals: list[OrganizationProposalResponse] | None = None
+    superseded_proposals: list[OrganizationProposalResponse] | None = None
     proposal_counts: dict[str, int] | None = None
     audit_events: list[OrganizationAuditEventResponse] | None = None
 
@@ -940,6 +1067,7 @@ class DatabaseRestoreBlockerResponse(ResponseModel):
 
 
 class DatabaseRestorePreflightResponse(ResponseModel):
+    snapshot_queue: dict[str, int]
     ok: bool
     backup: DatabaseBackupResponse
     blockers: list[DatabaseRestoreBlockerResponse]
@@ -1005,6 +1133,7 @@ class ArchiveImportDryRunResponse(ResponseModel):
 
 
 class ArchiveImportResponse(OkResponse):
+    cleanup_pending: bool = False
     schema_version: int
     counts: dict[str, int]
     missing_audio: int

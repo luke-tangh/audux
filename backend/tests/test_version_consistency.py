@@ -10,8 +10,8 @@ from app.version import APP_VERSION
 
 class TestVersionConsistency:
     def test_data_and_protocol_versions_are_frozen(self):
-        assert db.CURRENT_SCHEMA_VERSION == 6
-        assert ARCHIVE_FORMAT_VERSION == 1
+        assert db.CURRENT_SCHEMA_VERSION == 11
+        assert ARCHIVE_FORMAT_VERSION == 5
         assert MCP_PROTOCOL_VERSION == "2026-07-28"
         assert LEGACY_PROTOCOL_VERSIONS == (
             "2025-11-25",

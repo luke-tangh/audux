@@ -6,7 +6,13 @@ from sqlmodel import SQLModel, Session, create_engine
 
 from app.models import Setting
 from app.services.errors import ServiceError
-from app.services.settings_service import update_settings_section
+from app.services.settings_service import update_settings_section as save_section
+from app.settings_reader import ProviderSettings
+
+
+def update_settings_section(session, section, values, **options):
+    version = ProviderSettings.read(session, section).revision
+    return save_section(session, section, values, expected_revision=version, **options)["items"]
 
 
 @pytest.fixture
@@ -106,12 +112,16 @@ class TestSettingsSectionUpdate:
         )
 
         with pytest.raises(ServiceError) as error:
-            update_settings_section(settings_session, "asr", remote)
+            update_settings_section(
+                settings_session, "asr", remote, approved_endpoint=remote["asr.external.endpoint"]
+            )
         assert error.value.code == "security.remote_asr_not_allowed"
         assert settings_session.get(Setting, "asr.provider") is None
 
         remote["asr.external.allow_remote_endpoint"] = "true"
-        update_settings_section(settings_session, "asr", remote)
+        update_settings_section(
+            settings_session, "asr", remote, approved_endpoint=remote["asr.external.endpoint"]
+        )
         assert settings_session.get(Setting, "asr.provider").value == "external"
 
     def test_disabling_remote_asr_revokes_prior_consent(self, settings_session: Session):
@@ -120,7 +130,9 @@ class TestSettingsSectionUpdate:
             "asr.external.model_name": "offline",
             "asr.external.allow_remote_endpoint": "true",
         })
-        update_settings_section(settings_session, "asr", values)
+        update_settings_section(
+            settings_session, "asr", values, approved_endpoint=values["asr.external.endpoint"]
+        )
         update_settings_section(settings_session, "asr", {**values, "asr.provider": "disabled"})
         assert settings_session.get(Setting, "asr.provider").value == "disabled"
         assert settings_session.get(Setting, "asr.external.allow_remote_endpoint").value == "false"

@@ -17,6 +17,7 @@ function servicePresetForEndpoint(endpoint: string): ServicePreset {
 type LlmSettingsTabProps = {
   llmEndpoint: string;
   llmModel: string;
+  onClearKey?: () => void;
   llmApiKey: string;
   llmTimeout: string;
   llmMaxTokens: string;
@@ -44,6 +45,7 @@ type LlmSettingsTabProps = {
 export default function LlmSettingsTab({
   llmEndpoint,
   llmModel,
+  onClearKey,
   llmApiKey,
   llmTimeout,
   llmMaxTokens,
@@ -206,6 +208,8 @@ export default function LlmSettingsTab({
 
         <TextField
           label={t("settings.common.apiKey")}
+          type="password"
+          autoComplete="off"
           value={llmApiKey}
           placeholder={t("settings.common.optional")}
           onValueChange={(value) => {
@@ -213,6 +217,7 @@ export default function LlmSettingsTab({
             onLlmApiKeyChange(value);
           }}
         />
+          {onClearKey && <button type="button" onClick={onClearKey}>{t("settings.common.clearKey")}</button>}
 
         <div className="settings-inline-actions wide">
           <Button

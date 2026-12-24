@@ -179,7 +179,7 @@ def validate_transcript(
                 )
             )
 
-    return findings
+    return list({(finding.code, finding.segment_id): finding for finding in findings}.values())
 
 
 def store_validation_issues(
@@ -230,21 +230,39 @@ def reconcile_validation_issues(
         existing = list(session.exec(
             select(TranscriptIssue).where(TranscriptIssue.transcript_id == transcript.id)
         ).all())
-    open_by_key = {
-        (row.code, row.segment_id): row for row in existing if row.status == "open"
-    }
     finding_by_key = {(finding.code, finding.segment_id): finding for finding in findings}
     closed: list[int] = []
     still_open: list[int] = []
     created: list[int] = []
 
-    for key, row in open_by_key.items():
-        if key in finding_by_key:
-            still_open.append(int(row.id))
+    observed = set(finding_by_key)
+    def same_evidence(row, finding):
+        try:
+            return row.severity == finding.severity and json.loads(row.evidence_json) == finding.evidence
+        except (TypeError, ValueError):
+            return False
+
+    # A decision applies to this revision and this evidence only. An explicit
+    # reopen wins over older decisions. Resolve legacy duplicate rows in place.
+    for row in sorted(existing, key=lambda issue: (issue.status != "open", issue.id)):
+        key = (row.code, row.segment_id)
+        finding = finding_by_key.get(key)
+        if (finding and same_evidence(row, finding)
+                and (row.status == "open" or row.closed_reason not in {
+                    "validation_passed", "validation_duplicate", "validation_changed"
+                })):
             finding_by_key.pop(key)
+            if row.status == "open":
+                still_open.append(int(row.id))
+            continue
+        if row.status != "open":
             continue
         row.status = "resolved"
-        row.closed_reason = "validation_passed"
+        row.closed_reason = (
+            "validation_changed" if finding else
+            "validation_duplicate" if key in observed
+            else "validation_passed"
+        )
         row.updated_at = timestamp
         session.add(row)
         closed.append(int(row.id))

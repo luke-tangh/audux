@@ -23,7 +23,7 @@ def test_cover_upload_reads_at_most_the_limit_plus_one(monkeypatch):
 
     monkeypatch.setattr(audio_media_service, "upload_audio_cover_data", store_cover)
 
-    result = asyncio.run(audio_routes.upload_audio_cover(7, upload, session="session"))
+    result = asyncio.run(audio_routes.upload_audio_cover(7, "media", "cover", upload, session="session"))
 
     assert result == "stored"
     assert upload.requested_size == audio_media_service.MAX_COVER_BYTES + 1

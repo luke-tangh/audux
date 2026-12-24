@@ -10,6 +10,20 @@ import type {
   Tag
 } from "../types";
 
+export function changedSelection(
+  scope: AgentScope,
+  members: { audio_id: number; media_version: string; title: string }[],
+  selection: { selected: AudioItem | null; selectedMediaVersions: ReadonlyMap<number, string> }
+) {
+  if (scope.kind !== "audio" && scope.kind !== "selection") return [];
+  return members.filter(member => {
+    const version = scope.kind === "audio"
+      ? (selection.selected?.id === member.audio_id ? selection.selected.media_version : undefined)
+      : selection.selectedMediaVersions.get(member.audio_id);
+    return version !== member.media_version;
+  });
+}
+
 export function serializeAgentScope(scope: AgentScope): string {
   return JSON.stringify(scope);
 }
@@ -100,7 +114,11 @@ export function useAgentScopeOptions({
     }
 
     const serializedScope = serializeAgentScope(scope);
-    if (!values.some((option) => option.value === serializedScope)) {
+    const current = values.find(option => option.value === serializedScope);
+    if (current && currentLabel && scope.kind !== "library" && scope.kind !== "selection") {
+      // Use the name read alongside the server revision, even if the library tab is older.
+      current.label = scope.kind === "audio" ? t("agent.scope.audio", { title: currentLabel }) : currentLabel;
+    } else if (!current) {
       values.push({
         value: serializedScope,
         label: currentLabel || t("agent.scope.current")

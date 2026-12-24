@@ -224,10 +224,13 @@ export default function ActivityCenter({ onActivityChanged, notify }: Props) {
   async function runAction(item: ActivityItem, action: "cancel" | "retry") {
     try {
       if (item.source === "ai" && item.source_id) {
-        if (action === "retry" && item.kind === "transcribe" && !await preview.upload(1, item.source_id)) return;
+        if (item.retry_count == null) throw new Error(t("errors.ai.attempt_changed"));
+        const upload = action === "retry" && item.kind === "transcribe";
+        const fingerprint = upload ? await preview.upload({ task_id: item.source_id }) : undefined;
+        if (upload && !fingerprint) return;
         await (action === "cancel"
-          ? api.cancelTask(item.source_id)
-          : api.retryTask(item.source_id));
+          ? api.cancelTask(item.source_id, item.retry_count)
+          : api.retryTask(item.source_id, item.retry_count, fingerprint || undefined));
       } else if (item.source === "scan") {
         if (action === "cancel" && item.source_id) await api.cancelScanTask(item.source_id);
         if (action === "retry" && item.target_id) await api.scanLibraryRoot(item.target_id);
@@ -235,9 +238,13 @@ export default function ActivityCenter({ onActivityChanged, notify }: Props) {
         await (action === "cancel"
           ? api.cancelLibraryHealthTask(item.source_id)
           : api.retryLibraryHealthTask(item.source_id));
+      } else if (item.source === "agent" && item.source_id && action === "cancel") {
+        await api.cancelAgentRun(item.source_id);
       } else if (item.source === "organization" && item.source_id) {
-        if (action === "cancel") await api.cancelOrganizationRun(item.source_id);
-        else if (!await preview.retryOrganization(item.source_id)) return;
+        if (action === "cancel") {
+          if (item.attempt == null) throw new Error(t("errors.organization.attempt_changed"));
+          await api.cancelOrganizationRun(item.source_id, item.attempt);
+        } else if (!await preview.retryOrganization(item.source_id)) return;
       }
       notify?.(
         action === "cancel" ? t("activities.cancelRequested") : t("activities.retryRequested"),

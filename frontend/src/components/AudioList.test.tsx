@@ -7,6 +7,7 @@ import AudioList from "./AudioList";
 
 const item: AudioItem = {
   id: 1,
+  media_version: "fixture", cover_revision: "cover",
   file_path: "/library/example.mp3",
   file_name: "example.mp3",
   title_user: "示例音频",
@@ -62,6 +63,16 @@ function renderList(overrides: Partial<React.ComponentProps<typeof AudioList>> =
 }
 
 describe("AudioList hierarchy and actions", () => {
+  it("gives only the selected playlist occurrence the current marker and tab stop", () => {
+    const entries = [10, 20].map(playlist_item_id => ({ ...item, playlist_item_id }));
+    renderList({ items: entries, selectedItem: entries[1], totalCount: 2, isPlaylistView: true });
+    const buttons = screen.getAllByRole("button", { name: /查看音频详情|Open audio details/ });
+    expect(buttons[0]).not.toHaveAttribute("aria-current");
+    expect(buttons[0]).toHaveAttribute("tabindex", "-1");
+    expect(buttons[1]).toHaveAttribute("aria-current", "true");
+    expect(buttons[1]).toHaveAttribute("tabindex", "0");
+  });
+
   it("uses an explicit details button and de-emphasizes idle processing", () => {
     const props = renderList();
 

@@ -8,6 +8,7 @@ import QueuePopover from "./QueuePopover";
 function audio(id: number, title: string): AudioItem {
   return {
     id,
+    media_version: "fixture", cover_revision: "cover",
     file_path: `/library/${id}.mp3`,
     file_name: `${id}.mp3`,
     title_user: title,

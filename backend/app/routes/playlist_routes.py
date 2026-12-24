@@ -6,6 +6,7 @@ from sqlmodel import Session
 
 from ..db import get_session
 from ..response_schemas import (
+    DeletionPreview,
     CountResponse,
     OkResponse,
     PaginatedAudioItemsResponse,
@@ -15,6 +16,7 @@ from ..response_schemas import (
     PlaylistResponse,
 )
 from ..schemas import (
+    DeleteRequest,
     AudioSortMode,
     PlaylistCreate,
     PlaylistItemAdd,
@@ -23,7 +25,7 @@ from ..schemas import (
     PlaylistUpdate,
     SmartPlaylistCreate,
 )
-from ..services import playlist_service
+from ..services import deletion_preview, playlist_service
 
 
 router = APIRouter()
@@ -68,12 +70,18 @@ def update_playlist(
     )
 
 
+@router.get("/playlists/{playlist_id}/deletion-preview", response_model=DeletionPreview)
+def preview_playlist_deletion(playlist_id: int, session: Session = Depends(get_session)):
+    return deletion_preview.playlist(session, playlist_id)
+
+
 @router.delete("/playlists/{playlist_id}", response_model=PlaylistDeleteResponse)
 def delete_playlist(
     playlist_id: int,
+    payload: DeleteRequest,
     session: Session = Depends(get_session),
 ):
-    return playlist_service.delete_playlist(session, playlist_id)
+    return playlist_service.delete_playlist(session, playlist_id, payload.expected_revision)
 
 
 @router.get("/playlists/{playlist_id}", response_model=PlaylistDetailResponse)
@@ -148,6 +156,7 @@ def add_audio_to_playlist(
         session,
         playlist_id,
         payload.audio_id,
+        payload.media_version,
     )
 
 

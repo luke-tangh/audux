@@ -38,6 +38,7 @@ type MockState = {
   }>;
   audioItems: Array<{
     id: number;
+    media_version: string;
     file_path: string;
     file_name: string;
     title_user: string;
@@ -132,6 +133,7 @@ function createMockState(): MockState {
     audioItems: [
       {
         id: 1,
+        media_version: "fixture",
         file_path: "/library/podcasts/one.mp3",
         file_name: "one.mp3",
         title_user: "测试音频 1",
@@ -147,6 +149,7 @@ function createMockState(): MockState {
       },
       {
         id: 2,
+        media_version: "fixture",
         file_path: "/library/podcasts/two.mp3",
         file_name: "two.mp3",
         title_user: "测试音频 2",
@@ -266,6 +269,7 @@ async function mockManagementApi(page: Page, state: MockState) {
           total: state.audioItems.length,
           limit: 120,
           offset: 0,
+          result_revision: "a".repeat(64),
           has_more: false
         },
         headers
@@ -283,6 +287,7 @@ async function mockManagementApi(page: Page, state: MockState) {
         ? [{
             id: 2,
             title: "测试音频 2",
+            media_version: "fixture",
             file_path: "/library/podcasts/two.mp3",
             library_root_id: 7,
             file_size: 1024,
@@ -371,7 +376,7 @@ async function mockManagementApi(page: Page, state: MockState) {
             files_deleted: 0,
             database_records_deleted: 0
           },
-          confirmation: { expected_audio_updated_at: NOW, expected_file_size: 1024, expected_mtime_ns: 123 }
+          confirmation: { expected_audio_updated_at: NOW, expected_candidate_revision: "b".repeat(64), expected_file_size: 1024, expected_mtime_ns: "1760000000123456789" }
         },
         headers
       });
@@ -385,8 +390,8 @@ async function mockManagementApi(page: Page, state: MockState) {
       return;
     }
 
-    if (method === "GET" && url.pathname === "/settings") {
-      await route.fulfill({ json: [], headers });
+    if (method === "GET" && ["/settings", "/settings/asr", "/settings/llm"].includes(url.pathname)) {
+      await route.fulfill({ json: url.pathname === "/settings" ? [] : { revision: "before", items: [] }, headers });
       return;
     }
 
@@ -401,11 +406,11 @@ async function mockManagementApi(page: Page, state: MockState) {
       const body = parseRequestBody(request) as { values: Record<string, string> };
       state.mutations.push({ method, path: url.pathname, body });
       await route.fulfill({
-        json: Object.entries(body.values).map(([key, value]) => ({
+        json: { revision: "after", items: Object.entries(body.values).map(([key, value]) => ({
           key,
           value,
           updated_at: NOW
-        })),
+        })) },
         headers
       });
       return;
@@ -452,7 +457,7 @@ async function mockManagementApi(page: Page, state: MockState) {
     if (method === "POST" && backupActionMatch) {
       const backup = state.backups.find((row) => row.id === backupActionMatch[1])!;
       const action = backupActionMatch[2];
-      state.mutations.push({ method, path: url.pathname, body: null });
+      state.mutations.push({ method, path: url.pathname, body: action === "restore" ? route.request().postDataJSON() : null });
       if (action === "validate") {
         await route.fulfill({ json: backup, headers });
         return;
@@ -463,6 +468,7 @@ async function mockManagementApi(page: Page, state: MockState) {
             ok: true,
             backup,
             blockers: [],
+            snapshot_queue: { ai_tasks: 0, agent_runs: 0, organization_runs: 0 },
             active_ai_tasks: 0,
             active_scan_tasks: 0,
             active_health_tasks: 0,
@@ -569,6 +575,7 @@ async function mockManagementApi(page: Page, state: MockState) {
           total: state.audioItems.length,
           limit: Number(url.searchParams.get("limit") || 120),
           offset: Number(url.searchParams.get("offset") || 0),
+          result_revision: "a".repeat(64),
           has_more: false,
           playlist_kind: "smart",
           refreshed_at: "2026-08-08T00:10:00Z"
@@ -590,6 +597,7 @@ async function mockManagementApi(page: Page, state: MockState) {
         id: Math.max(0, ...state.savedViews.map((row) => row.id)) + 1,
         name: body.name,
         schema_version: 1,
+        query_revision: "initial",
         sort_order: state.savedViews.length,
         created_at: NOW,
         updated_at: NOW,
@@ -608,15 +616,17 @@ async function mockManagementApi(page: Page, state: MockState) {
       return;
     }
 
-    if (method === "PATCH" && url.pathname === "/saved-views/reorder") {
-      const body = parseRequestBody(request) as { view_ids: number[] };
+    const moveView = url.pathname.match(/^\/saved-views\/(\d+)\/position$/);
+    if (method === "PATCH" && moveView) {
+      const body = parseRequestBody(request) as { direction: string; expected_neighbor_id: number };
       state.mutations.push({ method, path: url.pathname, body });
-      const byId = new Map(state.savedViews.map((row) => [row.id, row]));
-      state.savedViews = body.view_ids.map((id, sortOrder) => ({
-        ...byId.get(id)!,
-        sort_order: sortOrder
-      }));
-      await route.fulfill({ json: state.savedViews, headers });
+      const rows = state.savedViews;
+      const i = rows.findIndex(row => row.id === Number(moveView[1]));
+      const j = i + (body.direction === "up" ? -1 : 1);
+      expect(rows[j].id).toBe(body.expected_neighbor_id);
+      [rows[i], rows[j]] = [rows[j], rows[i]];
+      rows.forEach((row, index) => { row.sort_order = index; });
+      await route.fulfill({ json: { ok: true }, headers });
       return;
     }
 
@@ -650,13 +660,13 @@ async function mockManagementApi(page: Page, state: MockState) {
 
     const audioDetailMatch = url.pathname.match(/^\/audio-items\/(\d+)$/);
     if (method === "PATCH" && audioDetailMatch) {
-      const body = parseRequestBody(request) as Partial<MockState["audioItems"][number]>;
+      const body = parseRequestBody(request) as { changes: Partial<MockState["audioItems"][number]> };
       const index = state.audioItems.findIndex(
         (item) => item.id === Number(audioDetailMatch[1])
       );
       state.audioItems[index] = {
         ...state.audioItems[index],
-        ...body,
+        ...body.changes,
         updated_at: "2026-08-08T00:10:00Z"
       };
       state.mutations.push({ method, path: url.pathname, body });
@@ -673,7 +683,7 @@ async function mockManagementApi(page: Page, state: MockState) {
     }
 
     if (method === "GET" && /^\/audio-items\/\d+\/ai-suggestions$/.test(url.pathname)) {
-      await route.fulfill({ json: { task_id: null, tags: [] }, headers });
+      await route.fulfill({ json: { media_version: "fixture", task_id: null, attempt: null, tags: [] }, headers });
       return;
     }
 
@@ -756,10 +766,22 @@ async function mockManagementApi(page: Page, state: MockState) {
       return;
     }
 
+    if (method === "GET" && url.pathname === "/playlists/11/deletion-preview") {
+      await route.fulfill({ json: { name: "通勤精选", entry_count: 2, revision: "preview" }, headers });
+      return;
+    }
+
     if (method === "DELETE" && url.pathname === "/playlists/11") {
-      state.mutations.push({ method, path: url.pathname, body: null });
+      state.mutations.push({ method, path: url.pathname, body: parseRequestBody(request) });
       state.playlists = state.playlists.filter((item) => item.id !== 11);
       await route.fulfill({ json: { ok: true, removed_items: 2 }, headers });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/library-roots/9/map/7") {
+      state.mutations.push({ method, path: url.pathname, body: null });
+      state.roots = state.roots.filter(item => item.id !== 9);
+      await route.fulfill({ json: state.roots[0], headers });
       return;
     }
 
@@ -903,6 +925,39 @@ test.describe("v0.5 management workflows", () => {
     await expect(add).toBeEnabled();
   });
 
+  test("shows the members of the displayed result before any batch submission", async ({ page }) => {
+    await mockManagementApi(page, createMockState());
+    const submissions: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/submit")) {
+        submissions.push(request.url());
+      }
+    });
+    await page.route("**/task-batches/preview", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      expect(route.request().postDataJSON()).toMatchObject({
+        kind: "transcribe", result_revision: "a".repeat(64)
+      });
+      await route.fulfill({
+        headers: { "Access-Control-Allow-Origin": "*" },
+        json: {
+          batch_id: "preview", count: 2, skipped: {}, limits: {},
+          endpoint: "http://localhost", model_name: "fixture", chunking_enabled: false,
+          sample: [{ audio_id: 1, title: "测试音频 1" }, { audio_id: 2, title: "测试音频 2" }]
+        }
+      });
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "处理当前结果中的 2 个音频" }).click();
+    await page.getByRole("menuitem", { name: "转写当前结果中的 2 项" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("#1 · 测试音频 1");
+    await expect(dialog).toContainText("#2 · 测试音频 2");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    expect(submissions).toEqual([]);
+  });
+
   test("keeps the library workspace usable across compact desktop sizes", async ({
     page
   }) => {
@@ -1037,7 +1092,7 @@ test.describe("v0.5 management workflows", () => {
     expect(state.mutations).toContainEqual({
       method: "PATCH",
       path: "/audio-items/1",
-      body: expect.objectContaining({ title_user: "更新后的标题" })
+      body: { media_version: "fixture", changes: { title_user: "更新后的标题" }, expected: { title_user: "测试音频 1" } }
     });
   });
 
@@ -1053,19 +1108,19 @@ test.describe("v0.5 management workflows", () => {
     await titleField.fill("尚未保存的标题");
 
     await page.getByRole("listitem", { name: "音频：测试音频 2" }).click();
-    let dialog = page.getByRole("dialog", { name: "放弃未保存的元数据修改？" });
+    let dialog = page.getByRole("dialog", { name: "放弃未保存的更改？" });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "继续编辑" }).click();
     await expect(titleField).toHaveValue("尚未保存的标题");
 
     await page.getByRole("button", { name: "收藏", exact: true }).click();
-    dialog = page.getByRole("dialog", { name: "放弃未保存的元数据修改？" });
+    dialog = page.getByRole("dialog", { name: "放弃未保存的更改？" });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "继续编辑" }).click();
     await expect(titleField).toHaveValue("尚未保存的标题");
 
     await page.getByRole("button", { name: "收起详情" }).click();
-    dialog = page.getByRole("dialog", { name: "放弃未保存的元数据修改？" });
+    dialog = page.getByRole("dialog", { name: "放弃未保存的更改？" });
     await dialog.getByRole("button", { name: "放弃修改" }).click();
     await expect(page.locator(".inspector-panel")).toHaveCount(0);
   });
@@ -1118,6 +1173,7 @@ test.describe("v0.5 management workflows", () => {
       method: "PATCH",
       path: "/saved-views/1",
       body: expect.objectContaining({
+        expected_query_revision: "initial",
         query: expect.objectContaining({
           q: "lecture",
           library_root_id: null,
@@ -1154,6 +1210,7 @@ test.describe("v0.5 management workflows", () => {
       path: "/audio-items/batch/organize",
       body: {
         audio_ids: [1, 2],
+        media_versions: { 1: "fixture", 2: "fixture" },
         action: "add_tags",
         tag_names: ["课程", "重点"]
       }
@@ -1210,9 +1267,9 @@ test.describe("v0.5 management workflows", () => {
       .filter((mutation) => mutation.path === "/audio-items/batch/organize")
       .map((mutation) => mutation.body);
     expect(organizationBodies).toEqual([
-      { audio_ids: [1], action: "remove_tags", tag_ids: [21] },
-      { audio_ids: [1], action: "add_to_playlist", playlist_id: 11 },
-      { audio_ids: [1], action: "set_favorite", is_favorite: true }
+      { audio_ids: [1], media_versions: { 1: "fixture" }, action: "remove_tags", tag_ids: [21] },
+      { audio_ids: [1], media_versions: { 1: "fixture" }, action: "add_to_playlist", playlist_id: 11 },
+      { audio_ids: [1], media_versions: { 1: "fixture" }, action: "set_favorite", is_favorite: true }
     ]);
   });
 
@@ -1267,7 +1324,7 @@ test.describe("v0.5 management workflows", () => {
     expect(state.mutations[1]).toEqual({
       method: "DELETE",
       path: "/playlists/11",
-      body: null
+      body: { expected_revision: "preview" }
     });
   });
 
@@ -1291,6 +1348,26 @@ test.describe("v0.5 management workflows", () => {
       method: "POST",
       path: "/playlists",
       body: { name: "夜间阅读" }
+    });
+  });
+
+  test("maps imported folder filters only after confirming the local path", async ({ page }) => {
+    const state = createMockState();
+    state.roots.push({
+      ...state.roots[0], id: 9, path: "audux-archive://fixture/root/9/podcasts", is_enabled: false
+    });
+    await mockManagementApi(page, state);
+    await openSettings(page);
+    const row = page.locator(".root-card").filter({ hasText: "#9" });
+    await row.getByRole("combobox").click();
+    await page.getByRole("option", { name: "/library/podcasts" }).click();
+    const dialog = page.getByRole("dialog", { name: "映射到本地目录" });
+    await expect(dialog).toContainText("/library/podcasts");
+    expect(state.mutations.some(item => item.path.includes("/map/"))).toBe(false);
+    await dialog.getByRole("button", { name: "映射到本地目录" }).click();
+    await expect(row).toHaveCount(0);
+    expect(state.mutations).toContainEqual({
+      method: "POST", path: "/library-roots/9/map/7", body: null
     });
   });
 
@@ -1344,9 +1421,9 @@ test.describe("v0.5 management workflows", () => {
       path: "/library-health/audio/2/relink",
       body: {
         candidate_path: "/library/podcasts/moved/two.mp3",
-        expected_audio_updated_at: NOW,
+        expected_audio_updated_at: NOW, expected_candidate_revision: "b".repeat(64),
         expected_file_size: 1024,
-        expected_mtime_ns: 123
+        expected_mtime_ns: "1760000000123456789"
       }
     });
   });
@@ -1388,6 +1465,8 @@ test.describe("v0.5 management workflows", () => {
       method: "PUT",
       path: "/settings/llm",
       body: {
+        expected_revision: "before",
+        credential: "keep",
         values: {
           "llm.endpoint": "",
           "llm.model_name": "local-model",
@@ -1437,7 +1516,7 @@ test.describe("v0.5 management workflows", () => {
     expect(state.mutations).toContainEqual({
       method: "POST",
       path: "/maintenance/database-backups/database.manual-visual.sqlite/restore",
-      body: null
+      body: { expected_sha256: "visual-sha256" }
     });
   });
 
@@ -1462,7 +1541,7 @@ test.describe("v0.5 management workflows", () => {
     expect(state.mutations).toContainEqual({
       method: "POST",
       path: "/tags/21/merge",
-      body: { target_tag_id: 22 }
+      body: { target_tag_id: 22, expected_source_name: "待整理", expected_target_name: "知识" }
     });
   });
 
@@ -1547,6 +1626,124 @@ test.describe("v0.5 management workflows", () => {
     await expect(middleDraft).toHaveValue("服务器较新版本");
   });
 
+  test("requires review after an existing selection changes before submission", async ({ page }) => {
+    await mockManagementApi(page, createMockState());
+    const revisions: string[] = [];
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    await page.route("http://127.0.0.1:8765/agent/**", async route => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fallback();
+      const revision = revisions.length ? "changed" : "original";
+      const conversation = {
+        id: 7, title: "范围复核", scope: { kind: "selection", audio_ids: [1, 2] },
+        scope_label: "已选择 2 条录音", scope_audio_count: 2, scope_revision: revision,
+        scope_members: [1, 2].map(audio_id => ({
+          audio_id, title: "录音 " + audio_id, media_version: revision
+        })),
+        created_at: NOW, updated_at: NOW, runs: [], messages: []
+      };
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith("/scope-preview")) {
+        return route.fulfill({ headers, json: { scope_label: "整个资料库", scope_audio_count: 2,
+          scope_revision: revision, members: [] } });
+      }
+      if (path.endsWith("/runs")) {
+        revisions.push(request.postDataJSON().expected_scope_revision);
+        if (revisions.length === 1) {
+          return route.fulfill({ status: 409, headers, json: { detail: { code: "agent.scope_changed" } } });
+        }
+        return route.fulfill({ headers, json: { id: 10, conversation_id: 7, status: "done" } });
+      }
+      return route.fulfill({ headers, json: path.endsWith("/7") ? conversation : [conversation] });
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "有据问答", exact: true }).first().click();
+    await expect(page.locator(".agent-toolbar strong")).toHaveText("范围复核");
+    const question = page.locator(".agent-question-row textarea");
+    const send = page.getByRole("button", { name: "发送", exact: true });
+    await question.fill("1");
+    await send.click();
+    await expect(page.locator(".agent-scope-review")).toContainText("#2 录音 2");
+    await expect(send).toBeDisabled();
+    await question.press("Enter");
+    await expect(question).toHaveValue("1");
+    expect(revisions).toEqual(["original"]);
+    await page.getByRole("button", { name: "确认最新录音" }).click();
+    await send.click();
+    await expect(question).toHaveValue("");
+    expect(revisions).toEqual(["original", "changed"]);
+  });
+
+  test("plays a delayed hit on the requested source before recording its history", async ({ page }) => {
+    const state = createMockState();
+    state.audioItems[0].last_position_seconds = 118;
+    await mockManagementApi(page, state);
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    const starts: { id: number; position: number }[] = [];
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const wave = Buffer.alloc(44 + 16000 * 8);
+    wave.write("RIFF", 0);
+    wave.writeUInt32LE(wave.length - 8, 4);
+    wave.write("WAVEfmt ", 8);
+    wave.writeUInt32LE(16, 16);
+    wave.writeUInt16LE(1, 20);
+    wave.writeUInt16LE(1, 22);
+    wave.writeUInt32LE(8000, 24);
+    wave.writeUInt32LE(16000, 28);
+    wave.writeUInt16LE(2, 32);
+    wave.writeUInt16LE(16, 34);
+    wave.write("data", 36);
+    wave.writeUInt32LE(wave.length - 44, 40);
+    await page.route("http://127.0.0.1:8765/**", async route => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fallback();
+      const path = new URL(request.url()).pathname;
+      const id = Number(path.split("/")[2]);
+      if (path.endsWith("/file")) {
+        if (id === 1) await delayed;
+        const offset = Number(request.headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
+        return route.fulfill({
+          status: 206, body: wave.subarray(offset), contentType: "audio/wav",
+          headers: { ...headers, "Accept-Ranges": "bytes",
+            "Content-Range": `bytes ${offset}-${wave.length - 1}/${wave.length}` }
+        });
+      }
+      if (path.endsWith("/playback-queue/resolve")) {
+        const ids: number[] = request.postDataJSON().audio_ids;
+        const items = ids.map(id => state.audioItems.find(row => row.id === id));
+        return route.fulfill({ headers, json: { items, skipped: [] } });
+      }
+      if (path.endsWith("/playback-events")) {
+        starts.push({ id, position: request.postDataJSON().start_position_seconds });
+        return route.fulfill({ json: { id, audio_id: id }, headers });
+      }
+      if (path.startsWith("/playback-events/") || path.endsWith("/playback-position")) {
+        return route.fulfill({ json: { ok: true }, headers });
+      }
+      return route.fallback();
+    });
+    await page.goto("/");
+    await page.locator(".audio-row-primary").filter({ hasText: "测试音频 2" }).press("Space");
+    await expect.poll(() => starts.length).toBe(1);
+    const audio = page.locator("audio");
+    await audio.evaluate((el: HTMLAudioElement) => el.pause());
+    await page.getByRole("searchbox", { name: /搜索标题/ }).fill("1");
+    const requested = page.waitForRequest(req => new URL(req.url()).pathname === "/audio-items/1/file");
+    await page.getByRole("button", { name: "从 0:02 开始播放 测试音频 1" }).click();
+    await requested;
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(audio).toHaveJSProperty("paused", true);
+    expect(starts).toEqual([{ id: 2, position: 0 }]);
+    release();
+    await expect.poll(() => starts.length).toBe(2);
+    expect(starts[1].id).toBe(1);
+    expect(starts[1].position).toBeCloseTo(2.5, 0);
+    await expect(audio).toHaveJSProperty("paused", false);
+    expect(await audio.evaluate((el: HTMLAudioElement) => new URL(el.currentSrc).pathname)).toBe("/audio-items/1/file");
+    expect(await audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThanOrEqual(2.5);
+  });
+
   test("shows adjacent transcript context in search results", async ({ page }) => {
     const state = createMockState();
     await mockManagementApi(page, state);
@@ -1562,6 +1759,24 @@ test.describe("v0.5 management workflows", () => {
     await expect(
       page.getByRole("button", { name: "从 0:02 开始播放 测试音频 1" })
     ).toBeVisible();
+  });
+
+  test("retains a transcript draft when tabs change and a switch is canceled", async ({ page }) => {
+    const state = createMockState();
+    await mockManagementApi(page, state);
+    await page.goto("/");
+    await page.getByRole("listitem", { name: "音频：测试音频 1" }).click();
+    const tab = page.getByRole("tab", { name: "转写文本" });
+    await tab.click();
+    await page.getByRole("button", { name: "替换全文" }).click();
+    const draft = page.getByRole("textbox", { name: "转写文本全文（高级替换）" });
+    await draft.fill(String(123));
+    await page.getByRole("tab", { name: /概览/ }).click();
+    await page.getByRole("listitem", { name: "音频：测试音频 2" }).click();
+    const dialog = page.getByRole("dialog", { name: "放弃未保存的更改？" });
+    await dialog.getByRole("button", { name: "继续编辑" }).click();
+    await tab.click();
+    await expect(draft).toHaveValue(String(123));
   });
 
   test("confirms segment clearing before saving a full transcript replacement", async ({

@@ -12,6 +12,7 @@ from app.models import (
     AudioTag,
     OrganizationAuditEvent,
     OrganizationProposal,
+    OrganizationRun,
     Tag,
     Transcript,
 )
@@ -32,6 +33,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             f"/audio-items/{audio.id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(audio.id),
                 "language": "zh",
                 "full_text": "欢迎来到 Audx\n今天讨论本地知识库",
                 "segments": [
@@ -46,13 +48,15 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         return response.json()
 
     def _create_run(self):
+        payload = {
+            "scope": {"kind": "audio", "audio_id": self.audio.id},
+            "options": {"transcribe_missing": False},
+        }
+        headers = self.auth_headers(include_client=True)
+        preview = self.client.post("/organization-runs/preview", headers=headers, json=payload)
         response = self.client.post(
-            "/organization-runs",
-            headers=self.auth_headers(include_client=True),
-            json={
-                "scope": {"kind": "audio", "audio_id": self.audio.id},
-                "options": {"transcribe_missing": False},
-            },
+            "/organization-runs", headers=headers,
+            json={**payload, "preview_fingerprint": preview.json()["fingerprint"]},
         )
         assert response.status_code == 200, response.text
         return response.json()
@@ -102,6 +106,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         transcript_response = self.client.request(
             "DELETE",
             f"/audio-items/{self.audio.id}/transcript",
+            json=self.deletion_params(f"/audio-items/{self.audio.id}/transcript"),
             headers=self.auth_headers(include_client=True),
         )
         assert transcript_response.status_code == 409, transcript_response.text
@@ -112,6 +117,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         audio_response = self.client.request(
             "DELETE",
             f"/audio-items/{self.audio.id}",
+            json=self.deletion_params(f"/audio-items/{self.audio.id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert audio_response.status_code == 409, audio_response.text
@@ -141,7 +147,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             unrelated_id = unrelated.id
 
         canceled = self.client.post(
-            f"/organization-runs/{owned_run['id']}/cancel",
+            f"/organization-runs/{owned_run['id']}/cancel?expected_attempt=1",
             headers=self.auth_headers(include_client=True),
         )
         assert canceled.status_code == 200, canceled.text
@@ -156,6 +162,9 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
 
         retried = self.client.post(
             f"/organization-runs/{owned_run['id']}/retry",
+            params={"fingerprint": self.client.post(
+                f"/organization-runs/{owned_run['id']}/retry-preview", headers=self.auth_headers(include_client=True)
+            ).json()["fingerprint"]},
             headers=self.auth_headers(include_client=True),
         )
         assert retried.status_code == 200
@@ -171,6 +180,10 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             session.add(owned)
             session.commit()
             session.refresh(owned)
+            from app.models import OrganizationTask
+
+            for run, is_owner in [(owned_run, True), (shared_run, False)]:
+                session.add(OrganizationTask(run_id=run["id"], task_id=owned.id, attempt=0, owned=is_owner))
             session.add(
                 OrganizationAuditEvent(
                     run_id=owned_run["id"],
@@ -195,7 +208,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             owned_id = owned.id
 
         shared_cancel = self.client.post(
-            f"/organization-runs/{owned_run['id']}/cancel",
+            f"/organization-runs/{owned_run['id']}/cancel?expected_attempt=2",
             headers=self.auth_headers(include_client=True),
         )
 
@@ -204,16 +217,19 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             assert session.get(AITask, owned_id).status == "pending"
 
         self.client.post(
-            f"/organization-runs/{shared_run['id']}/cancel",
+            f"/organization-runs/{shared_run['id']}/cancel?expected_attempt=1",
             headers=self.auth_headers(include_client=True),
         )
         canceled_again = self.client.post(
             f"/organization-runs/{owned_run['id']}/retry",
+            params={"fingerprint": self.client.post(
+                f"/organization-runs/{owned_run['id']}/retry-preview", headers=self.auth_headers(include_client=True)
+            ).json()["fingerprint"]},
             headers=self.auth_headers(include_client=True),
         )
         assert canceled_again.status_code == 200
         final_cancel = self.client.post(
-            f"/organization-runs/{owned_run['id']}/cancel",
+            f"/organization-runs/{owned_run['id']}/cancel?expected_attempt=3",
             headers=self.auth_headers(include_client=True),
         )
         assert final_cancel.status_code == 200
@@ -224,6 +240,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         transcript = self._seed_transcript()
         run = self._create_run()
         with Session(self.engine) as session:
+            session.get(OrganizationRun, run["id"]).status = "awaiting_review"
             proposal = add_proposal(
                 session,
                 run_id=run["id"],
@@ -242,7 +259,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             "PATCH",
             f"/organization-proposals/{proposal_id}",
             headers=self.auth_headers(include_client=True),
-            json={"decision": "accepted", "edited_value": {"name": "  "}},
+            json={**self.review_params(proposal_id=proposal_id), "decision": "accepted", "edited_value": {"name": "  "}},
         )
         assert decision.status_code == 400, decision.text
         with Session(self.engine) as session:
@@ -252,6 +269,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         transcript = self._seed_transcript()
         run = self._create_run()
         with Session(self.engine) as session:
+            session.get(OrganizationRun, run["id"]).status = "awaiting_review"
             proposal = add_proposal(
                 session,
                 run_id=run["id"],
@@ -280,7 +298,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             "PATCH",
             f"/organization-proposals/{proposal_id}",
             headers=self.auth_headers(include_client=True),
-            json={"decision": "accepted"},
+            json={**self.review_params(proposal_id=proposal_id), "decision": "accepted"},
         )
         assert decision.status_code == 409, decision.text
         with Session(self.engine) as session:
@@ -299,6 +317,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         ]
         proposal_ids = []
         with Session(self.engine) as session:
+            session.get(OrganizationRun, run["id"]).status = "awaiting_review"
             for kind, source_segment_id, original, proposed in specs:
                 row = add_proposal(
                     session,
@@ -321,14 +340,14 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
                 "PATCH",
                 f"/organization-proposals/{proposal_id}",
                 headers=self.auth_headers(include_client=True),
-                json={"decision": "accepted"},
+                json={**self.review_params(proposal_id=proposal_id), "decision": "accepted"},
             )
             assert decision.status_code == 200, decision.text
 
         applied = self.client.post(
             f"/organization-runs/{run['id']}/apply",
             headers=self.auth_headers(include_client=True),
-            json={"categories": ["correction", "tag", "description", "chapter"]},
+            json={**self.review_params(run["id"]), "categories": ["correction", "tag", "description", "chapter"]},
         )
         assert applied.status_code == 200, applied.text
         body = applied.json()
@@ -354,6 +373,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         transcript = self._seed_transcript()
         run = self._create_run()
         with Session(self.engine) as session:
+            session.get(OrganizationRun, run["id"]).status = "awaiting_review"
             proposal = add_proposal(
                 session,
                 run_id=run["id"],
@@ -381,9 +401,9 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         result = self.client.post(
             f"/organization-runs/{run['id']}/apply",
             headers=self.auth_headers(include_client=True),
-            json={"categories": ["tag"]},
+            json={**self.review_params(run["id"]), "categories": ["tag"]},
         )
-        assert result.status_code == 400  # source change made the accepted proposal stale
+        assert result.status_code == 409  # retiring the last proposal closes review
         with Session(self.engine) as session:
             assert session.exec(select(Tag).where(Tag.name == "不应写入")).first() is None
 
@@ -391,6 +411,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
         transcript = self._seed_transcript()
         run = self._create_run()
         with Session(self.engine) as session:
+            session.get(OrganizationRun, run["id"]).status = "awaiting_review"
             proposal = add_proposal(
                 session,
                 run_id=run["id"],
@@ -409,7 +430,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
             "PATCH",
             f"/organization-proposals/{proposal_id}",
             headers=self.auth_headers(include_client=True),
-            json={"decision": "rejected", "note": "原文就是这样"},
+            json={**self.review_params(proposal_id=proposal_id), "decision": "rejected", "note": "原文就是这样"},
         )
         assert decision.status_code == 200, decision.text
         loaded = self.client.get(
@@ -524,6 +545,7 @@ class TestV08OrganizationRunApi(ApiIntegrationTest):
                 run["id"],
                 target,
                 json.loads(duplicate_response["choices"][0]["message"]["content"]),
+                visible={segment["id"] for segment in transcript["segments"]},
             )
             session.commit()
             assert created == 0

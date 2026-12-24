@@ -1,10 +1,14 @@
 import json
+from itertools import batched
 from typing import Optional
 
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
+from ..db import reserve_writer
+from ..modules.library.membership import next_playlist_order, repair_tied_positions
+from ..modules.library.media import require_media
 from ..models import AudioItem, Playlist, PlaylistItem, SavedView, now_iso
 from ..schemas import PlaylistItemMove
 from ..search import ranked_audio_matches
@@ -13,12 +17,16 @@ from .audio_query import (
     apply_enabled_roots_filter,
     audio_rows_with_tags_dicts,
     audio_sort_clauses,
+    audio_order,
+    result_identity,
     build_audio_items_stmt,
     audio_with_tags_dict,
 )
 from .download_utils import attachment_headers
+from . import deletion_preview
 from .errors import ServiceError
 from .saved_view_service import (
+    QueryReferences,
     audio_query_kwargs,
     decode_saved_view_query,
     serialize_saved_view_definition,
@@ -107,14 +115,17 @@ def _list_smart_playlist_audio_items(
     offset: int = 0,
     record_refresh: bool = False,
 ) -> dict:
-    query = _smart_playlist_query(playlist)
-    page = audio_service.list_audio_items(
-        session,
-        **audio_query_kwargs(session, query),
-        include_disabled_roots=include_disabled_roots,
-        limit=limit,
-        offset=offset,
-    )
+    # SQLite legacy mode needs an explicit snapshot even for read-only pages.
+    with session.connection().begin_nested():
+        query = _smart_playlist_query(playlist)
+        page = audio_service.list_audio_items(
+            session,
+            **audio_query_kwargs(session, query),
+            scope_playlist_id=playlist.id,
+            include_disabled_roots=include_disabled_roots,
+            limit=limit,
+            offset=offset,
+        )
     if record_refresh:
         playlist.last_refreshed_at = now_iso()
         session.add(playlist)
@@ -132,6 +143,8 @@ def _serialize_playlist(
     playlist: Playlist,
     *,
     include_count: bool,
+    lookup: QueryReferences | None = None,
+    counts: dict[str, int] | None = None,
 ) -> dict:
     data = playlist.model_dump(exclude={"query_json"})
     if playlist.kind != SMART_PLAYLIST_KIND:
@@ -148,17 +161,25 @@ def _serialize_playlist(
     definition = serialize_saved_view_definition(
         session,
         playlist.query_json,
-        playlist.query_schema_version,
+        playlist.query_schema_version, lookup=lookup,
     )
     current_count: int | None = None
     if include_count and definition["query"] is not None:
         try:
-            kwargs = audio_query_kwargs(session, _smart_playlist_query(playlist))
+            kwargs = audio_query_kwargs(session, _smart_playlist_query(playlist), lookup=lookup)
             kwargs.pop("sort", None)
-            stmt = build_audio_items_stmt(session=session, **kwargs)
-            current_count = 0 if stmt is None else session.execute(
-                select(func.count()).select_from(stmt.subquery())
-            ).scalar_one()
+            for field in ("tag_ids", "excluded_tag_ids"):
+                kwargs[field] = sorted(kwargs[field])
+            key = json.dumps(kwargs, sort_keys=True)
+            if counts is not None and key in counts:
+                current_count = counts[key]
+            else:
+                stmt = build_audio_items_stmt(session=session, **kwargs)
+                current_count = 0 if stmt is None else session.execute(
+                    select(func.count()).select_from(stmt.subquery())
+                ).scalar_one()
+                if counts is not None:
+                    counts[key] = current_count
         except ServiceError:
             current_count = None
     return {
@@ -178,8 +199,16 @@ def _ensure_manual_playlist(playlist: Playlist) -> None:
 
 
 def list_playlists(session: Session) -> list[dict]:
-    rows = session.exec(select(Playlist).order_by(Playlist.created_at)).all()
-    return [_serialize_playlist(session, row, include_count=True) for row in rows]
+    with session.connection().begin_nested():
+        rows = session.exec(select(Playlist).order_by(Playlist.created_at)).all()
+        queries = [
+            query for row in rows if row.kind == SMART_PLAYLIST_KIND
+            if (query := decode_saved_view_query(row.query_json, row.query_schema_version)[0]) is not None
+        ]
+        lookup = QueryReferences.load(session, queries)
+        counts: dict[str, int] = {}
+        return [_serialize_playlist(session, row, include_count=True, lookup=lookup, counts=counts)
+                for row in rows]
 
 
 def update_playlist(
@@ -203,7 +232,9 @@ def update_playlist(
     return _serialize_playlist(session, playlist, include_count=False)
 
 
-def delete_playlist(session: Session, playlist_id: int) -> dict:
+def delete_playlist(session: Session, playlist_id: int, expected_revision: str) -> dict:
+    reserve_writer(session)
+    deletion_preview.check_revision(deletion_preview.playlist(session, playlist_id), expected_revision)
     playlist = session.get(Playlist, playlist_id)
     if not playlist:
         raise ServiceError(404, "Playlist not found")
@@ -241,13 +272,9 @@ def get_playlist(
         .where(PlaylistItem.playlist_id == playlist_id)
     )
 
-    stmt = apply_enabled_roots_filter(
-        stmt,
-        session,
-        include_disabled_roots=include_disabled_roots,
-    )
+    stmt = apply_enabled_roots_filter(stmt, include_disabled_roots=include_disabled_roots)
 
-    items = session.exec(stmt.order_by(PlaylistItem.order_index)).all()
+    items = session.exec(stmt.order_by(PlaylistItem.order_index, PlaylistItem.id)).all()
 
     audio_dicts = audio_rows_with_tags_dicts(session, [audio for _, audio in items])
     audio_by_id = {row["id"]: row for row in audio_dicts}
@@ -298,79 +325,79 @@ def list_playlist_audio_items(
             record_refresh=offset == 0,
         )
 
-    matches = ranked_audio_matches(q) if q else None
-    stmt = build_audio_items_stmt(
-        session=session, q=q, matches=matches, tag=tag, tag_ids=tag_ids,
-        excluded_tag_ids=excluded_tag_ids, tag_mode=tag_mode, library_root_id=library_root_id,
-        has_transcript=has_transcript, transcript_status=transcript_status,
-        ai_status=ai_status, favorite=favorite, missing=missing,
-        missing_description=missing_description, include_disabled_roots=include_disabled_roots,
-    )
-    if stmt is None:
-        return {
-            "items": [], "total": 0, "limit": limit, "offset": offset,
-            "has_more": False, "search_limited": False, "search_limit": None,
-        }
-    stmt = (
-        stmt.join(PlaylistItem, PlaylistItem.audio_id == AudioItem.id)
-        .where(PlaylistItem.playlist_id == playlist_id)
-        .add_columns(PlaylistItem)
-    )
-    total = session.execute(
-        select(func.count()).select_from(stmt.subquery())
-    ).scalar_one()
-
-    if matches is not None and sort == "default":
-        sort_clauses = (matches.c.score, AudioItem.id.asc(), PlaylistItem.id.asc())
-    else:
-        sort_clauses = audio_sort_clauses(sort) or (
-            PlaylistItem.order_index.asc(),
-            PlaylistItem.id.asc(),
+    # SQLite legacy mode needs an explicit snapshot even for read-only pages.
+    with session.connection().begin_nested():
+        matches = ranked_audio_matches(q) if q else None
+        filters = dict(
+            q=q, tag=tag, tag_ids=tag_ids,
+            excluded_tag_ids=excluded_tag_ids, tag_mode=tag_mode, library_root_id=library_root_id,
+            has_transcript=has_transcript, transcript_status=transcript_status,
+            ai_status=ai_status, favorite=favorite, missing=missing,
+            missing_description=missing_description, include_disabled_roots=include_disabled_roots,
         )
-    rows = session.execute(stmt.order_by(*sort_clauses).offset(offset).limit(limit)).all()
+        stmt = build_audio_items_stmt(session, **filters, matches=matches)
+        if stmt is None:
+            _, revision, page_revision = result_identity(session, None, filters, playlist_id)
+            return {
+                "result_revision": revision, "page_revision": page_revision,
+                "items": [], "total": 0, "limit": limit, "offset": offset,
+                "has_more": False, "search_limited": False, "search_limit": None,
+            }
+        stmt = (
+            stmt.join(PlaylistItem, PlaylistItem.audio_id == AudioItem.id)
+            .where(PlaylistItem.playlist_id == playlist_id)
+            .add_columns(PlaylistItem)
+        )
 
-    audio_rows = [audio for audio, _ in rows]
-    audio_dicts = audio_rows_with_tags_dicts(session, audio_rows, search_query=q)
+        if matches is not None and sort == "default":
+            sort_clauses = (matches.c.score, AudioItem.id.asc(), PlaylistItem.id.asc())
+        else:
+            sort_clauses = (*(
+                audio_sort_clauses(sort) or (PlaylistItem.order_index.asc(),)
+            ), PlaylistItem.id.asc())
+        total, revision, page_revision = result_identity(
+            session, stmt, filters, playlist_id, ordering=sort_clauses, entry_id=PlaylistItem.id
+        )
+        ordered = stmt.order_by(*sort_clauses)
+        rows = session.execute(ordered.offset(offset).limit(limit)).all()
 
-    items = []
-    for (_, playlist_item), audio_dict in zip(rows, audio_dicts):
-        row = dict(audio_dict)
-        row["playlist_item_id"] = playlist_item.id
-        row["playlist_order_index"] = playlist_item.order_index
-        items.append(row)
+        audio_rows = [audio for audio, _ in rows]
+        audio_dicts = audio_rows_with_tags_dicts(session, audio_rows, search_query=q)
 
-    return {
-        "items": items,
-        "total": int(total or 0),
-        "limit": limit,
-        "offset": offset,
-        "has_more": offset + len(rows) < int(total or 0),
-        "search_limited": False,
-        "search_limit": None,
-    }
+        items = []
+        for (_, playlist_item), audio_dict in zip(rows, audio_dicts):
+            row = dict(audio_dict)
+            row["playlist_item_id"] = playlist_item.id
+            row["playlist_order_index"] = playlist_item.order_index
+            items.append(row)
+
+        return {
+            "items": items,
+            "result_revision": revision,
+            "page_revision": page_revision,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": offset + len(rows) < int(total or 0),
+            "search_limited": False,
+            "search_limit": None,
+        }
 
 
 def add_audio_to_playlist(
     session: Session,
     playlist_id: int,
     audio_id: int,
+    media_version: str,
 ) -> PlaylistItem:
+    reserve_writer(session)
     playlist = session.get(Playlist, playlist_id)
     if not playlist:
         raise ServiceError(404, "Playlist not found")
     _ensure_manual_playlist(playlist)
 
-    audio = session.get(AudioItem, audio_id)
-    if not audio:
-        raise ServiceError(404, "Audio not found")
-
-    max_order = session.exec(
-        select(func.max(PlaylistItem.order_index)).where(
-            PlaylistItem.playlist_id == playlist_id
-        )
-    ).one()
-
-    next_order = 0 if max_order is None else max_order + 1
+    require_media(session, audio_id, media_version)
+    next_order = next_playlist_order(session, playlist_id)
 
     item = PlaylistItem(
         playlist_id=playlist_id,
@@ -400,6 +427,7 @@ def move_playlist_item(
         if not playlist:
             raise ServiceError(404, "Playlist not found")
         _ensure_manual_playlist(playlist)
+        repair_tied_positions(session, playlist_id)
         member = PlaylistItem.playlist_id == playlist_id
 
         def position(row_id: int) -> int:
@@ -443,6 +471,7 @@ def reorder_playlist_items(
     playlist_id: int,
     item_ids: list[int],
 ) -> dict:
+    reserve_writer(session)
     playlist = session.get(Playlist, playlist_id)
     if not playlist:
         raise ServiceError(404, "Playlist not found")
@@ -482,6 +511,7 @@ def remove_playlist_item(
     playlist_id: int,
     item_id: int,
 ) -> dict:
+    reserve_writer(session)
     playlist = session.get(Playlist, playlist_id)
     if not playlist:
         raise ServiceError(404, "Playlist not found")
@@ -507,27 +537,45 @@ def export_playlist_response(
     format: str = "json",
     include_disabled_roots: bool = False,
 ):
-    playlist = session.get(Playlist, playlist_id)
+    with session.connection().begin_nested():
+        return _export_snapshot(session, playlist_id, format, include_disabled_roots)
+
+
+_PLAYLIST_AUDIO_FIELDS = {
+    "id", "file_name", "file_path", "duration_seconds", "title_user", "title_original",
+    "author_user", "author_original", "album_user", "album_original", "tags",
+}
+
+
+def _playlist_audio(row: dict) -> dict:
+    return {key: value for key, value in row.items() if key in _PLAYLIST_AUDIO_FIELDS}
+
+
+def _export_snapshot(session: Session, playlist_id: int, format: str, include_disabled_roots: bool):
+    playlist = session.get(Playlist, playlist_id, populate_existing=True)
     if not playlist:
         raise ServiceError(404, "Playlist not found")
 
     rows = []
     smart_audio_rows: list[dict] = []
     if playlist.kind == SMART_PLAYLIST_KIND:
-        offset = 0
-        while True:
-            page = _list_smart_playlist_audio_items(
-                session,
-                playlist,
-                include_disabled_roots=include_disabled_roots,
-                limit=500,
-                offset=offset,
-                record_refresh=offset == 0,
-            )
-            smart_audio_rows.extend(page["items"])
-            if not page["has_more"]:
-                break
-            offset += len(page["items"])
+        query = _smart_playlist_query(playlist)
+        filters = audio_query_kwargs(session, query, for_execution=True)
+        sort = filters.pop("sort")
+        q = filters.get("q")
+        matches = ranked_audio_matches(q) if q else None
+        stmt = build_audio_items_stmt(
+            session, **filters, matches=matches, include_disabled_roots=include_disabled_roots
+        )
+        if stmt is not None:
+            ordered = stmt.order_by(*audio_order(matches, sort)).execution_options(yield_per=500)
+            for page in batched(session.exec(ordered), 500):
+                if format == "m3u":
+                    smart_audio_rows.extend(row.model_dump(include=_PLAYLIST_AUDIO_FIELDS) for row in page)
+                else:
+                    smart_audio_rows.extend(
+                        _playlist_audio(row) for row in audio_rows_with_tags_dicts(session, list(page))
+                    )
     else:
         stmt = (
             select(PlaylistItem, AudioItem)
@@ -535,13 +583,9 @@ def export_playlist_response(
             .where(PlaylistItem.playlist_id == playlist_id)
         )
 
-        stmt = apply_enabled_roots_filter(
-            stmt,
-            session,
-            include_disabled_roots=include_disabled_roots,
-        )
+        stmt = apply_enabled_roots_filter(stmt, include_disabled_roots=include_disabled_roots)
 
-        rows = session.exec(stmt.order_by(PlaylistItem.order_index)).all()
+        rows = session.exec(stmt.order_by(PlaylistItem.order_index, PlaylistItem.id)).all()
 
     if format == "m3u":
         lines = ["#EXTM3U"]
@@ -553,8 +597,12 @@ def export_playlist_response(
                 or audio.get("title_original")
                 or audio["file_name"]
             )
+            title = " ".join(title.splitlines())
+            path = audio["file_path"]
+            if path.splitlines() != [path]:
+                raise ServiceError(422, "M3U cannot represent a multiline media path", "playlist.invalid_m3u_path")
             lines.append(f"#EXTINF:{duration},{title}")
-            lines.append(audio["file_path"])
+            lines.append(path)
 
         return PlainTextResponse(
             "\n".join(lines),
@@ -570,7 +618,7 @@ def export_playlist_response(
             else [
                 {
                     "playlist_item": pi.model_dump(),
-                    "audio": audio.model_dump(),
+                    "audio": audio.model_dump(include=_PLAYLIST_AUDIO_FIELDS),
                 }
                 for pi, audio in rows
             ]

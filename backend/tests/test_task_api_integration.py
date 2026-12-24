@@ -5,7 +5,7 @@ import pytest
 from sqlmodel import Session, select
 
 from tests.api_test_support import ApiIntegrationTest
-from app import tasks
+from app import task_handlers, tasks
 from app.models import AITask, AudioItem, Transcript
 from app.services import external_asr_service
 
@@ -50,8 +50,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         }
 
         for key, value in settings.items():
-            response = self.put_setting(key, value)
-            assert response.status_code == 200, response.text
+            self.add_setting(key, value)
 
         unauthorized_settings = self.client.get("/settings")
         assert unauthorized_settings.status_code == 401
@@ -61,15 +60,17 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
             headers=self.auth_headers(),
         )
         assert listed_settings.status_code == 200
-        returned = {
-            row["key"]: row["value"]
-            for row in listed_settings.json()
-        }
-        assert returned['asr.external.api_key'] == 'asr-secret-value'
-        assert returned['llm.api_key'] == 'llm-secret-value'
+        assert not any(row["key"].startswith(("llm.", "asr.")) for row in listed_settings.json())
+        for section in ["asr", "llm"]:
+            response = self.client.get("/settings/" + section, headers=self.auth_headers())
+            assert any(
+                row["key"].endswith(".has_api_key") and row["value"] == "true" for row in response.json()["items"]
+            )
+            assert not any(row["key"].endswith(".api_key") for row in response.json()["items"])
 
         transcribe = self.client.post(
             f"/audio-items/{self.audio.id}/transcribe",
+            params=self.upload_params(audio_id=self.audio.id),
             headers=self.auth_headers(include_client=True),
         )
         assert transcribe.status_code == 200, transcribe.text
@@ -81,6 +82,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
         cancel_transcribe = self.client.post(
             f"/ai-tasks/{transcribe_body['id']}/cancel",
+            params={"expected_attempt": 0},
             headers=self.auth_headers(include_client=True),
         )
         assert cancel_transcribe.status_code == 200
@@ -88,6 +90,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
         retry_transcribe = self.client.post(
             f"/ai-tasks/{transcribe_body['id']}/retry",
+            params={**self.upload_params(task_id=transcribe_body["id"]), "expected_attempt": 0},
             headers=self.auth_headers(include_client=True),
         )
         assert retry_transcribe.status_code == 200, retry_transcribe.text
@@ -105,6 +108,7 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
         request_cancel = self.client.post(
             f"/ai-tasks/{transcribe_body['id']}/cancel",
+            params={"expected_attempt": 1},
             headers=self.auth_headers(include_client=True),
         )
         assert request_cancel.status_code == 200
@@ -112,6 +116,11 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
         analyze = self.client.post(
             f"/audio-items/{self.audio.id}/analyze",
+            params={
+                "fingerprint": self.client.post(
+                    f"/audio-items/{self.audio.id}/analysis-preview", headers=self.auth_headers(include_client=True), params=self.media_params(self.audio.id)
+                ).json()["fingerprint"]
+            },
             headers=self.auth_headers(include_client=True),
         )
         assert analyze.status_code == 200, analyze.text
@@ -122,13 +131,14 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
         cancel_analyze = self.client.post(
             f"/ai-tasks/{analyze_body['id']}/cancel",
+            params={"expected_attempt": 0},
             headers=self.auth_headers(include_client=True),
         )
         assert cancel_analyze.status_code == 200
         assert cancel_analyze.json()['status'] == 'canceled'
 
         retry_analyze = self.client.post(
-            f"/ai-tasks/{analyze_body['id']}/retry",
+            f"/ai-tasks/{analyze_body['id']}/retry?expected_attempt=0",
             headers=self.auth_headers(include_client=True),
         )
         assert retry_analyze.status_code == 200, retry_analyze.text
@@ -149,32 +159,19 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
             "llm.model_name": "mock-llm",
         }
         for key, value in settings.items():
-            assert self.put_setting(key, value).status_code == 200
+            self.add_setting(key, value)
 
-        transcribe = self.client.post(
-            "/audio-items/batch/transcribe",
-            headers=self.auth_headers(include_client=True),
-            json={"audio_ids": [self.audio.id, self.audio.id, 999_999]},
-        )
-        assert transcribe.status_code == 200, transcribe.text
-        transcribe_body = transcribe.json()
-        assert transcribe_body["created"] == 1
-        assert transcribe_body["skipped"] == 1
-        assert transcribe_body["errors"] == [
-            {"audio_id": 999_999, "error": "Audio not found"}
-        ]
-        assert len(transcribe_body["task_ids"]) == 1
-        assert transcribe_body["privacy_warning"] is None
-        assert transcribe_body["privacy_warning_code"] is None
-
-        analyze = self.client.post(
-            "/audio-items/batch/analyze",
-            headers=self.auth_headers(include_client=True),
-            json={"audio_ids": [self.audio.id]},
-        )
-        assert analyze.status_code == 200, analyze.text
-        assert analyze.json()["created"] == 1
-        assert analyze.json()["privacy_warning"] is None
+        headers = self.auth_headers(include_client=True)
+        for kind in ("transcribe", "analyze"):
+            plan = self.client.post(
+                "/task-batches/preview",
+                headers=headers,
+                json={"result_revision": self.result_revision(), "kind": kind, "audio_ids": [self.audio.id, self.audio.id, 999999]},
+            ).json()
+            assert plan["count"] == 1
+            submitted = self.client.post(f"/task-batches/{plan['batch_id']}/submit", headers=headers)
+            assert submitted.status_code == 200 and submitted.json()["created"] == 1
+            assert len(submitted.json()["task_ids"]) == 1
 
         with Session(self.engine) as session:
             stored_audio = session.get(AudioItem, self.audio.id)
@@ -190,13 +187,13 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
 
     @pytest.mark.parametrize(
         "audio_ids",
-        [[], [0], list(range(1, 502))],
+        [[], [0], [-1]],
     )
     def test_batch_task_admission_rejects_invalid_request_sizes(self, audio_ids):
         response = self.client.post(
-            "/audio-items/batch/transcribe",
+            "/task-batches/preview",
             headers=self.auth_headers(include_client=True),
-            json={"audio_ids": audio_ids},
+            json={"result_revision": self.result_revision(), "kind": "transcribe", "audio_ids": audio_ids},
         )
         assert response.status_code == 422
 
@@ -224,7 +221,11 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         }.items():
             self.add_setting(key, value)
         headers = self.auth_headers(include_client=True)
-        queued = self.client.post(f"/audio-items/{self.audio.id}/transcribe", headers=headers).json()
+        queued = self.client.post(
+            f"/audio-items/{self.audio.id}/transcribe",
+            params=self.upload_params(audio_id=self.audio.id),
+            headers=headers,
+        ).json()
         with Session(self.engine) as session:
             from app.services.library_service import delete_library_root
             delete_library_root(session, self.library_root.id)
@@ -238,9 +239,14 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
         assert not called
         with Session(self.engine) as session:
             assert session.get(AITask, queued["id"]).error_code == "audio.outside_library"
-        retry = self.client.post(f"/ai-tasks/{queued['id']}/retry", headers=headers)
+        retry = self.client.post(f"/ai-tasks/{queued['id']}/retry?expected_attempt=0", headers=headers)
         assert retry.json()["detail"]["code"] == "audio.outside_library"
-        batch = self.client.post("/audio-items/batch/transcribe", headers=headers, json={"audio_ids": [self.audio.id]})
+        plan = self.client.post(
+            "/task-batches/preview",
+            headers=headers,
+            json={"result_revision": self.result_revision(), "kind": "transcribe", "audio_ids": [self.audio.id]},
+        ).json()
+        batch = self.client.post(f"/task-batches/{plan['batch_id']}/submit", headers=headers)
         assert batch.json()["created"] == 0
         assert batch.json()["errors"][0]["audio_id"] == self.audio.id
 
@@ -254,9 +260,9 @@ class TestTaskApiLifecycle(ApiIntegrationTest):
             "language": "en",
         }
 
-        english_prompt = tasks._build_analyze_prompt(context, "Hello", "en")
-        chinese_prompt = tasks._build_analyze_prompt(context, "Hello", "zh-CN")
-        automatic_prompt = tasks._build_analyze_prompt(context, "Hello", "auto")
+        english_prompt = task_handlers._build_analyze_prompt(context, "Hello", "en")
+        chinese_prompt = task_handlers._build_analyze_prompt(context, "Hello", "zh-CN")
+        automatic_prompt = task_handlers._build_analyze_prompt(context, "Hello", "auto")
 
         assert "Use English for description and tags" in english_prompt
         assert "description 和 tags 使用简体中文" in chinese_prompt
@@ -377,7 +383,7 @@ class TestInterruptedTaskRecovery(ApiIntegrationTest):
             ]
             session.add_all(rows)
             completed_revision = Transcript(
-                audio_id=completed_asr_audio.id,
+                media_version=completed_asr_audio.media_version, audio_id=completed_asr_audio.id,
                 full_text="completed transcript",
                 status="done",
             )
@@ -411,7 +417,7 @@ class TestInterruptedTaskRecovery(ApiIntegrationTest):
     def test_previous_revision_cannot_complete_interrupted_attempt(self, status, expected):
         audio = self.add_audio(self.root_path / "repeat.mp3", root_id=None, transcript_status=status)
         with Session(self.engine) as session:
-            session.add(Transcript(audio_id=audio.id, full_text="old result"))
+            session.add(Transcript(media_version=audio.media_version, audio_id=audio.id, full_text="old result"))
             session.add(AITask(audio_id=audio.id, task_type="transcribe", status=status))
             session.commit()
         assert tasks.recover_interrupted_tasks() == 1

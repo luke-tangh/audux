@@ -13,8 +13,11 @@ const apiMocks = vi.hoisted(() => ({
   listPlaylists: vi.fn(),
   listLibraryRoots: vi.fn(),
   listSavedViews: vi.fn(),
+  updateSavedView: vi.fn(),
   listAudioItems: vi.fn(),
   taskStatuses: vi.fn(),
+  resolvePlaybackQueue: vi.fn(),
+  previewBatch: vi.fn(),
   listPlaylistItems: vi.fn(),
   getPlaylist: vi.fn(),
   movePlaylistItem: vi.fn()
@@ -35,6 +38,7 @@ function deferred<T>() {
 function audioItem(id: number, title: string): AudioItem {
   return {
     id,
+    media_version: "fixture", cover_revision: "cover",
     file_path: `/library/${id}.mp3`,
     file_name: `${id}.mp3`,
     title_user: title,
@@ -56,6 +60,7 @@ function wrapper({ children }: { children: ReactNode }) {
 describe("useLibraryController", () => {
   beforeEach(() => {
     for (const mock of Object.values(apiMocks)) mock.mockReset();
+    apiMocks.resolvePlaybackQueue.mockResolvedValue({ items: [], skipped: [] });
     apiMocks.health.mockResolvedValue({ status: "ok" });
     apiMocks.ensureAuthToken.mockResolvedValue("token");
     apiMocks.listTags.mockResolvedValue([]);
@@ -75,6 +80,63 @@ describe("useLibraryController", () => {
       facets: { tags: [], roots: [] }
     });
     apiMocks.movePlaylistItem.mockResolvedValue({ ok: true, count: 0 });
+  });
+
+  it("retains the applied filter revision and draft until the user explicitly reloads a view", async () => {
+    const query = {
+      schema_version: 1, view: "library", q: "first", transcript_filter: "all",
+      missing_filter: "all", sort: "updated_desc", display_mode: "list"
+    };
+    const view = { id: 4, query_revision: "first", name: "View", invalid_references: [], query };
+    const changed = { ...view, query_revision: "second", query: { ...query, q: "second" } };
+    apiMocks.listSavedViews.mockResolvedValueOnce([view]).mockResolvedValue([changed]);
+    apiMocks.updateSavedView.mockRejectedValue(Object.assign(new Error("Conflict"), { status: 409 }));
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.savedViews).toHaveLength(1));
+    act(() => result.current.applySavedView(result.current.savedViews[0]));
+    act(() => result.current.setQ("draft"));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await act(async () => result.current.updateActiveSavedView());
+      expect(apiMocks.updateSavedView).toHaveBeenLastCalledWith(4, {
+        query: expect.objectContaining({ q: "draft" }), expected_query_revision: "first"
+      });
+      expect(result.current.savedViews[0].query_revision).toBe("second");
+      expect(result.current.q).toBe("draft");
+    }
+    act(() => result.current.applySavedView(result.current.savedViews[0]));
+    expect(result.current.q).toBe("second");
+    act(() => result.current.setQ("new draft"));
+    await act(async () => result.current.updateActiveSavedView());
+    expect(apiMocks.updateSavedView).toHaveBeenLastCalledWith(4, {
+      query: expect.objectContaining({ q: "new draft" }), expected_query_revision: "second"
+    });
+  });
+
+  it("keeps an inspected recording through filtering and playback changes", async () => {
+    const items = [audioItem(1, "A"), audioItem(2, "B")];
+    apiMocks.listAudioItems.mockResolvedValueOnce({ items, total: 2, has_more: false });
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.audioItems).toHaveLength(2));
+    act(() => result.current.setSelected(items[0]));
+    await act(async () => result.current.playAudio(items[0], items));
+    act(() => result.current.playNext());
+    expect(result.current.selected?.id).toBe(1);
+    act(() => result.current.setQ("absent"));
+    await waitFor(() => expect(result.current.audioItems).toHaveLength(0));
+    expect(result.current.selected?.id).toBe(1);
+  });
+
+  it("restarts pagination after an order change with the same members", async () => {
+    const [a, b] = [audioItem(1, "A"), audioItem(2, "B")];
+    const page = { total: 2, result_revision: "same", has_more: true };
+    apiMocks.listAudioItems
+      .mockResolvedValueOnce({ ...page, items: [a], page_revision: "old" })
+      .mockResolvedValueOnce({ ...page, items: [a], page_revision: "new", has_more: false })
+      .mockResolvedValueOnce({ ...page, items: [b, a], page_revision: "new", has_more: false });
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.audioItems).toEqual([a]));
+    await act(async () => result.current.loadMoreAudioItems());
+    await waitFor(() => expect(result.current.audioItems).toEqual([b, a]));
   });
 
   it("still loads the library if playlist navigation fails", async () => {
@@ -106,6 +168,51 @@ describe("useLibraryController", () => {
     expect(apiMocks.listPlaylists).toHaveBeenCalledTimes(1);
     expect(apiMocks.listLibraryRoots).toHaveBeenCalledTimes(1);
     expect(apiMocks.listSavedViews).toHaveBeenCalledTimes(1);
+  });
+
+  it("identifies rows added, removed or replaced after a stale preview", async () => {
+    apiMocks.listAudioItems.mockResolvedValueOnce({
+      items: [audioItem(1, "first"), audioItem(2, "second")],
+      result_revision: "initial", total: 2, has_more: false
+    }).mockResolvedValueOnce({
+      items: [{ ...audioItem(1, "replacement"), media_version: "new" }, audioItem(3, "third")],
+      result_revision: "changed", total: 2, has_more: false
+    });
+    apiMocks.previewBatch.mockRejectedValueOnce(Object.assign(new Error("Refresh"), {
+      code: "batch.results_changed"
+    }));
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.batchReady).toBe(true));
+    await act(async () => result.current.batchTranscribeCurrentList());
+    await waitFor(() => expect(result.current.audioItems[1]?.id).toBe(3));
+    const messages = result.current.toasts.map(toast => toast.message).join(" ");
+    expect(messages).toContain("#1 · replacement");
+    expect(messages).toContain("#2 · second");
+    expect(messages).toContain("#3 · third");
+    expect(apiMocks.previewBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables batch actions throughout debounce and a delayed replacement page", async () => {
+    const delayed = deferred<PaginatedAudioItems>();
+    apiMocks.listAudioItems.mockResolvedValueOnce({
+      items: [audioItem(1, "first")], result_revision: "first", total: 1, has_more: false
+    }).mockImplementationOnce(() => delayed.promise);
+    const { result } = renderHook(() => useLibraryController(), { wrapper });
+    await waitFor(() => expect(result.current.batchReady).toBe(true));
+    act(() => result.current.setQ("changed"));
+    expect(result.current.batchReady).toBe(false);
+    await waitFor(() => expect(apiMocks.listAudioItems).toHaveBeenCalledTimes(2));
+    expect(result.current.audioItems[0].id).toBe(1);
+    expect(result.current.batchReady).toBe(false);
+    await act(async () => {
+      delayed.resolve({
+        items: [audioItem(2, "changed")], page_revision: "second", result_revision: "second", total: 1,
+        limit: 120, offset: 0, has_more: false
+      });
+      await delayed.promise;
+    });
+    expect(result.current.audioItems[0].id).toBe(2);
+    expect(result.current.batchReady).toBe(true);
   });
 
   it("discards an outdated load-more response after the query changes", async () => {
@@ -144,6 +251,7 @@ describe("useLibraryController", () => {
 
     await act(async () => {
       pendingPage.resolve({
+        page_revision: "old", result_revision: "old",
         items: [stale],
         total: 2,
         limit: 120,
@@ -192,7 +300,7 @@ describe("useLibraryController", () => {
     await waitFor(() => expect(result.current.audioItems).toEqual([b1, b2]));
 
     await act(async () => {
-      pendingA.resolve({ items: [a1, a2], total: 2, offset: 0, limit: 120, has_more: false });
+      pendingA.resolve({ page_revision: "playlist-a", result_revision: "playlist-a", items: [a1, a2], total: 2, offset: 0, limit: 120, has_more: false });
       await pendingA.promise;
     });
 

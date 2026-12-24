@@ -7,6 +7,7 @@ import PlayerNowCard from "./PlayerNowCard";
 
 const audio: AudioItem = {
   id: 1,
+  media_version: "fixture", cover_revision: "cover",
   file_path: "/library/one.mp3",
   file_name: "one.mp3",
   title_user: "一段会被播放器截断的很长音频标题",

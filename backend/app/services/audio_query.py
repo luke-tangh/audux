@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import Optional
 
 from sqlalchemy import and_, func, or_
@@ -5,6 +7,7 @@ from sqlmodel import Session, select
 
 from ..db import id_values
 from ..models import (
+    audio_title,
     AudioItem,
     AudioTag,
     LibraryRoot,
@@ -12,7 +15,53 @@ from ..models import (
     Transcript,
     TranscriptSegment,
 )
+from ..schemas import BatchFilter
 from ..search import ranked_audio_matches
+
+
+def result_identity(
+    session: Session, stmt, filters: dict, playlist_id: int | None = None,
+    *, ordering: tuple = (), entry_id=None,
+) -> tuple[int, str, str]:
+    """Return row count, distinct batch membership and optional page ordering digests."""
+    scope = BatchFilter(**filters).model_dump(exclude={"sort"}, exclude_none=True)
+    for key in ("tag_ids", "excluded_tag_ids"):
+        scope[key] = sorted(set(scope.get(key, [])))
+    digest = hashlib.sha256(json.dumps([playlist_id, scope], sort_keys=True).encode())
+    positions = hashlib.sha256()
+    count = 0
+    if stmt is not None:
+        # Serialize each identity in SQLite and stream it instead of building one
+        # JSON document for the entire library or serializing each row in Python.
+        identity = func.json_array(AudioItem.id, AudioItem.public_id, AudioItem.media_version)
+        # The ordinal is computed in display order, while streaming the same
+        # result in stable identity order for the batch and page checksums.
+        columns = [AudioItem.id, identity]
+        stable = [AudioItem.id]
+        if ordering:
+            position = func.row_number().over(order_by=ordering)
+            if entry_id is not None:
+                stable.append(entry_id)
+                position = func.json_array(entry_id, position)
+            columns.append(position)
+        members = stmt.with_only_columns(*columns).order_by(*stable).execution_options(yield_per=1000)
+        previous = None
+        for row in session.execute(members):
+            count += 1
+            # A manual playlist can contain multiple entries for one recording.
+            if previous != row[0]:
+                digest.update(row[1].encode())
+                previous = row[0]
+            if ordering:
+                positions.update(str(row[2]).encode("ascii"))
+                positions.update(b"\n")
+    return count, digest.hexdigest(), positions.hexdigest()
+
+
+def audio_order(matches, sort: str) -> tuple:
+    if matches is not None and sort == "default":
+        return matches.c.score, AudioItem.id.asc()
+    return audio_sort_clauses(sort) or (AudioItem.updated_at.desc(), AudioItem.id.asc())
 
 
 def audio_sort_clauses(sort: str):
@@ -55,7 +104,7 @@ def audio_sort_clauses(sort: str):
 
 def apply_enabled_roots_filter(
     stmt,
-    session: Session,
+    *,
     include_disabled_roots: bool = False,
 ):
     if include_disabled_roots:
@@ -329,7 +378,7 @@ def _search_hits_for_audio(
         hits,
         "title",
         "标题",
-        audio.title_user or audio.title_original or audio.file_name,
+        audio_title(audio),
         tokens,
     )
     _add_search_hit(
@@ -517,11 +566,7 @@ def build_audio_items_stmt(
 ):
     stmt = select(AudioItem)
 
-    stmt = apply_enabled_roots_filter(
-        stmt,
-        session,
-        include_disabled_roots=include_disabled_roots,
-    )
+    stmt = apply_enabled_roots_filter(stmt, include_disabled_roots=include_disabled_roots)
 
     if library_root_id is not None:
         stmt = stmt.where(AudioItem.library_root_id == library_root_id)

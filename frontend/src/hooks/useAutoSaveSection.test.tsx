@@ -55,6 +55,19 @@ describe("useAutoSaveSection", () => {
     expect(screen.getByTestId("dirty")).toHaveTextContent("false");
   });
 
+  it("stops an in-flight flush after unmount", async () => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    const first = new Promise<void>((resolve) => { finish = resolve; });
+    const save = vi.fn().mockReturnValueOnce(first).mockRejectedValue(new Error("unexpected retry"));
+    const view = render(<Harness value="initial" save={save} />);
+    view.rerender(<Harness value="change" save={save} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    view.unmount();
+    await act(async () => { finish(); await first; });
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it("serializes a newer value behind an in-flight save", async () => {
     vi.useFakeTimers();
     let finishFirst: (() => void) | null = null;

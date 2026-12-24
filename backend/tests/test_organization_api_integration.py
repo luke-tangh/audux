@@ -40,7 +40,7 @@ class TestOrganizationApi(ApiIntegrationTest):
             added = self.client.post(
                 f"/playlists/{playlist_id}/items",
                 headers=self.auth_headers(include_client=True),
-                json={"audio_id": self.audio.id},
+                json={"audio_id": self.audio.id, **self.media_params(self.audio.id)},
             )
             assert added.status_code == 200, added.text
 
@@ -56,6 +56,7 @@ class TestOrganizationApi(ApiIntegrationTest):
         deleted = self.client.request(
             "DELETE",
             f"/playlists/{playlist_id}",
+            json=self.deletion_params(f"/playlists/{playlist_id}"),
             headers=self.auth_headers(include_client=True),
         )
         assert deleted.status_code == 200, deleted.text
@@ -134,7 +135,7 @@ class TestOrganizationApi(ApiIntegrationTest):
         merged = self.client.post(
             f"/tags/{source_id}/merge",
             headers=self.auth_headers(include_client=True),
-            json={"target_tag_id": target_id},
+            json={"target_tag_id": target_id, "expected_source_name": "旧标签", "expected_target_name": "目标标签"},
         )
         assert merged.status_code == 200, merged.text
         assert merged.json()['affected_audio_items'] == 2
@@ -155,6 +156,7 @@ class TestOrganizationApi(ApiIntegrationTest):
             f"/audio-items/{self.audio.id}/transcript",
             headers=self.auth_headers(include_client=True),
             json={
+                **self.transcript_target(self.audio.id),
                 "language": "zh",
                 "full_text": "旧的转写内容",
                 "model_name": "test-model",

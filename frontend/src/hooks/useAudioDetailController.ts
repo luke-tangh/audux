@@ -24,6 +24,7 @@ const METADATA_KEYS: Array<keyof AudioItem> = [
 
 function metadataFor(audio: AudioItem): Partial<AudioItem> {
   return {
+    media_version: audio.media_version,
     title_user: audio.title_user || "",
     author_user: audio.author_user || "",
     album_user: audio.album_user || "",
@@ -54,13 +55,15 @@ export function useAudioDetailController({
   const [tagInput, setTagInput] = useState("");
   const [editing, setEditing] = useState<Partial<AudioItem>>({});
   const [metadataBaseline, setMetadataBaseline] = useState<Partial<AudioItem>>({});
+  const latestMetadata = useRef<Partial<AudioItem>>({});
+  const [conflict, setConflict] = useState<Partial<AudioItem> | null>(null);
   const [metadataLoaded, setMetadataLoaded] = useState(false);
   const [metadataLoadError, setMetadataLoadError] = useState("");
   const [detailLoadAttempt, setDetailLoadAttempt] = useState(0);
   const [isSavingMetadata, setIsSavingMetadata] = useState(false);
   const [metadataSaveError, setMetadataSaveError] = useState("");
   const [transcript, setTranscript] = useState<Transcript | null>(null);
-  const [aiSuggestions, setAiSuggestions] = useState<AISuggestions | null>(null);
+  const [suggestions, setAiSuggestions] = useState<AISuggestions | null>(null);
   const [selectedPlaylist, setSelectedPlaylist] = useState<NumericSelection>("");
   const [relocatePath, setRelocatePath] = useState("");
   const [coverVersion, setCoverVersion] = useState(Date.now());
@@ -78,6 +81,22 @@ export function useAudioDetailController({
     (key) => editing[key] !== metadataBaseline[key]
   );
 
+  const mediaChanged = metadataLoaded && (
+    audio?.media_version !== metadataBaseline.media_version ||
+    (conflict !== null && conflict.media_version !== metadataBaseline.media_version)
+  );
+  const canSaveMetadata = Boolean(audio && metadataLoaded && !metadataLoadError &&
+    !isSavingMetadata && !mediaChanged && !conflict && metadataBaseline.media_version &&
+    lastLoadedAudioIdRef.current === audio.id);
+
+  const aiSuggestions = suggestions && suggestions.media_version === audio?.media_version
+    && suggestions.task_id != null && suggestions.attempt != null ? suggestions : null;
+  const canAcceptDescription = canSaveMetadata && Boolean(aiSuggestions?.description)
+    && editing.description_user === metadataBaseline.description_user;
+
+  const dirtyRef = useRef(false);
+  dirtyRef.current = metadataDirty;
+
   useEffect(() => {
     onDirtyChange?.(metadataDirty);
     return () => onDirtyChange?.(false);
@@ -87,12 +106,13 @@ export function useAudioDetailController({
     let canceled = false;
 
     async function load() {
-      setTranscript(null);
+      if (lastLoadedAudioIdRef.current !== audio?.id) setTranscript(null);
       setAiSuggestions(null);
       if (!audio) {
         setTags([]);
         setAllTags([]);
         setEditing({});
+        setMetadataBaseline({});
         setMetadataLoaded(false);
         setMetadataLoadError("");
         setRelocatePath("");
@@ -106,6 +126,11 @@ export function useAudioDetailController({
       const audioIdChanged = lastLoadedAudioIdRef.current !== audio.id;
       setMetadataLoadError("");
       if (audioIdChanged) {
+        lastLoadedAudioIdRef.current = null;
+        setEditing({});
+        setMetadataBaseline({});
+        latestMetadata.current = {};
+        setConflict(null);
         setMetadataLoaded(false);
         setRelocatePath("");
         setTagInput("");
@@ -125,11 +150,15 @@ export function useAudioDetailController({
       setAllTags(tagRows);
       setTranscript(transcriptValue);
       setAiSuggestions(suggestionsValue);
-      if (audioIdChanged) {
-        const metadata = metadataFor(detail.audio);
+      const metadata = metadataFor(detail.audio);
+      latestMetadata.current = metadata;
+      if (audioIdChanged || !dirtyRef.current) {
+        setConflict(null);
         setEditing(metadata);
         setMetadataBaseline(metadata);
         setMetadataLoaded(true);
+      } else {
+        setConflict((previous) => previous || metadata.media_version !== metadataBaseline.media_version ? metadata : null);
       }
     }
 
@@ -144,6 +173,7 @@ export function useAudioDetailController({
     };
   }, [
     audio?.id,
+    audio?.media_version,
     audio?.updated_at,
     audio?.ai_status,
     audio?.transcript_status,
@@ -156,20 +186,55 @@ export function useAudioDetailController({
   }
 
   function discardMetadataChanges() {
-    setEditing({ ...metadataBaseline });
+    setEditing(latestMetadata.current);
+    setMetadataBaseline(latestMetadata.current);
+    setConflict(null);
+    setMetadataSaveError("");
+  }
+
+  const changes = METADATA_KEYS.filter((key) => editing[key] !== metadataBaseline[key]);
+
+  function keepDraftOnLatest() {
+    if (!conflict || mediaChanged) return;
+    setEditing({ ...conflict, ...Object.fromEntries(changes.map((key) => [key, editing[key]])) });
+    setMetadataBaseline(conflict);
+    setConflict(null);
     setMetadataSaveError("");
   }
 
   async function saveMetadata() {
-    if (!audio || isSavingMetadata) return;
+    if (!audio || !canSaveMetadata || !metadataBaseline.media_version) return;
     setIsSavingMetadata(true);
     setMetadataSaveError("");
     try {
-      await api.updateAudio(audio.id, editing);
-      setMetadataBaseline({ ...editing });
+      const keys = changes;
+      if (!keys.length) return;
+      const saved = await api.updateAudio(audio.id, {
+        media_version: metadataBaseline.media_version,
+        changes: Object.fromEntries(keys.map((key) => [key, editing[key]])),
+        expected: Object.fromEntries(keys.map((key) => [key, metadataBaseline[key]]))
+      });
+      if (lastLoadedAudioIdRef.current !== audio.id || latestMetadata.current.media_version !== saved.media_version) return;
+      const next = metadataFor(saved);
+      latestMetadata.current = next;
+      setEditing((current) => ({
+        ...next,
+        ...Object.fromEntries(METADATA_KEYS.filter((key) => current[key] !== editing[key])
+          .map((key) => [key, current[key]]))
+      }));
+      setMetadataBaseline(next);
       notify?.(t("detail.notifications.metadataSaved"), "success");
       refresh();
     } catch (error) {
+      if (lastLoadedAudioIdRef.current !== audio.id) return;
+      if (error instanceof ApiError && error.status === 409) {
+        const latest = await api.getAudioDetail(audio.id).catch(() => null);
+        if (lastLoadedAudioIdRef.current !== audio.id) return;
+        if (latest) {
+          latestMetadata.current = metadataFor(latest.audio);
+          setConflict(latestMetadata.current);
+        }
+      }
       const message = toErrorMessage(error);
       setMetadataSaveError(message);
       notify?.(message, "error");
@@ -178,18 +243,47 @@ export function useAudioDetailController({
     }
   }
 
-  async function reloadTagsAndSuggestions() {
-    if (!audio) return;
-    const [detail, tagRows] = await Promise.all([
-      api.getAudioDetail(audio.id),
-      api.listTags()
-    ]);
-    setTags(detail.tags);
-    setAllTags(tagRows);
-    setAiSuggestions(await api.getAiSuggestions(audio.id));
+  // Refresh through the same cancellable load as a selection or media change.
+  function reloadTagsAndSuggestions() {
+    setDetailLoadAttempt((value) => value + 1);
+  }
+
+  async function acceptSuggestion(tags?: string[]) {
+    if (!audio || !aiSuggestions || !canSaveMetadata || (!tags && !canAcceptDescription)) return false;
+    const { task_id, attempt, media_version } = aiSuggestions;
+    if (task_id == null || attempt == null) return false;
+    setIsSavingMetadata(true);
+    try {
+      const saved = await api.acceptSuggestion(audio.id, {
+        task_id, attempt, media_version,
+        ...(tags ? { kind: "tags", tags } : {
+          kind: "description", expected_description: metadataBaseline.description_user ?? ""
+        })
+      });
+      if (lastLoadedAudioIdRef.current !== audio.id || latestMetadata.current.media_version !== media_version
+          || saved.media_version !== media_version) return false;
+      if (!tags) {
+        const description_user = saved.description_user ?? "";
+        latestMetadata.current = metadataFor(saved);
+        setMetadataBaseline((old) => ({ ...old, description_user }));
+        setEditing((old) => old.description_user === editing.description_user
+          ? { ...old, description_user } : old);
+      }
+      reloadTagsAndSuggestions();
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) reloadTagsAndSuggestions();
+      throw error;
+    } finally {
+      setIsSavingMetadata(false);
+    }
   }
 
   return {
+    acceptSuggestion,
+    canAcceptDescription,
+    mediaChanged,
+    canSaveMetadata,
     tags,
     tagInput,
     setTagInput,
@@ -199,6 +293,10 @@ export function useAudioDetailController({
     retryMetadataLoad: () => setDetailLoadAttempt((value) => value + 1),
     isSavingMetadata,
     metadataSaveError,
+    conflict,
+    conflictValues: conflict ? changes.filter((key) => conflict[key] !== metadataBaseline[key])
+      .map((key) => ({ key, value: conflict[key] })) : [],
+    keepDraftOnLatest,
     metadataDirty,
     transcript,
     setTranscript,

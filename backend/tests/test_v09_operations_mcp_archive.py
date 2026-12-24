@@ -49,9 +49,12 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             user_message_id=int(message.id),
             status="done",
             scope_json=conversation.scope_json,
-            allowed_audio_ids_json=json.dumps(audio_ids),
         )
+        from app.modules.agent.scope import freeze_scope
+
         session.add(run)
+        session.flush()
+        freeze_scope(session, run.id, audio_ids)
         session.commit()
         session.refresh(run)
         return run
@@ -182,11 +185,18 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             )
             plan_id = int(plan["id"])
 
-        deleted = self.client.request(
-            "DELETE",
-            f"/agent/conversations/{conversation_id}",
-            headers=self.auth_headers(include_client=True),
-        )
+        path = f"/agent/conversations/{conversation_id}"
+        headers = self.auth_headers(include_client=True)
+        stale = self.deletion_params(path)
+        with Session(self.engine) as session:
+            agent_operation_service.reject_plan(session, plan_id)
+        assert self.client.request("DELETE", path, json=stale, headers=headers).status_code == 409
+        with Session(self.engine) as session:
+            assert session.get(AgentOperationPlan, plan_id).status == "rejected"
+            assert session.exec(select(AgentOperationAuditEvent).where(
+                AgentOperationAuditEvent.plan_id == plan_id
+            )).first()
+        deleted = self.client.request("DELETE", path, json=self.deletion_params(path), headers=headers)
         assert deleted.status_code == 200, deleted.text
         assert deleted.json() == {"ok": True}
 
@@ -216,12 +226,12 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         conversation = self.client.post(
             "/agent/conversations",
             headers=self.auth_headers(include_client=True),
-            json={"scope": {"kind": "audio", "audio_id": audio.id}},
+            json={**self.conversation_params({"kind": "audio", "audio_id": audio.id})},
         ).json()
         run = self.client.post(
             f"/agent/conversations/{conversation['id']}/runs",
             headers=self.auth_headers(include_client=True),
-            json={"content": "把标题改成新标题"},
+            json={"expected_scope_revision": conversation["scope_revision"], "content": "把标题改成新标题"},
         ).json()
 
         async def capabilities(*args, **kwargs):
@@ -260,7 +270,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         blocked_run = self.client.post(
             f"/agent/conversations/{conversation['id']}/runs",
             headers=self.auth_headers(include_client=True),
-            json={"content": "再运行一次"},
+            json={"expected_scope_revision": conversation["scope_revision"], "content": "再运行一次"},
         )
         assert blocked_run.status_code == 409
         assert blocked_run.json()["detail"]["code"] == "agent.operation_plan_pending"
@@ -411,7 +421,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
 
         with Session(self.engine) as session:
             note = "Private note mentioning /example/private/recordings"
-            session.add(Transcript(audio_id=audio.id, full_text=note))
+            session.add(Transcript(media_version=audio.media_version, audio_id=audio.id, full_text=note))
             session.commit()
             archive = archive_service.create_archive(session)
             path = archive_dir / archive["file_name"]
@@ -475,7 +485,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
         monkeypatch.setattr(archive_service, "ARCHIVES_DIR", directory)
         audio = self.add_audio(self.root_path / "long.mp3", root_id=None)
         with Session(self.engine) as session:
-            session.add(Transcript(audio_id=audio.id, full_text="a" * 100_000))
+            session.add(Transcript(media_version=audio.media_version, audio_id=audio.id, full_text="a" * 100_000))
             session.commit()
             original = archive_service.create_archive(session)
             path = directory / original["file_name"]
@@ -569,7 +579,7 @@ class TestV09OperationsMcpArchive(ApiIntegrationTest):
             for name in ["first.mp3", "repeat.mp3"]
         ]
         with Session(self.engine) as session:
-            session.add(Transcript(audio_id=repeat.id, full_text="prior result"))
+            session.add(Transcript(media_version=repeat.media_version, audio_id=repeat.id, full_text="prior result"))
             session.get(AudioItem, repeat.id).description_ai = "prior analysis"
             for audio in [first, repeat]:
                 session.add(AITask(audio_id=audio.id, task_type="transcribe", status="running"))

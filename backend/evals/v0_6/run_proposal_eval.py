@@ -17,7 +17,7 @@ def main() -> None:
         from app import db, organization_tasks, provider_runtime
         from app.models import AudioItem, Setting, TranscriptSegment
         from app.schemas import OrganizationRunCreate
-        from app.services.organization_run_service import create_run, get_run
+        from app.services.organization_run_service import create_run, get_run, preview_run
         from app.services.transcript_service import create_transcript_revision
 
         fixture = json.loads(Path(__file__).with_name("manifest.json").read_text(encoding="utf-8"))
@@ -54,7 +54,9 @@ def main() -> None:
                 db_id, signal_id, segment = session.exec(
                     select(TranscriptSegment.id).order_by(TranscriptSegment.segment_index)
                 ).all()
-                run_id = create_run(session, OrganizationRunCreate())["id"]
+                payload = OrganizationRunCreate()
+                payload.preview_fingerprint = preview_run(session, payload)["fingerprint"]
+                run_id = create_run(session, payload)["id"]
                 assert organization_tasks.claim_next_pending_run(session).id == run_id
 
             # Deliberately include a bad segment reference and a duplicate.

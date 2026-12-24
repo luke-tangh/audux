@@ -14,6 +14,7 @@ type Notify = (message: string, type?: ToastType) => void;
 
 type UseBatchOrganizationParams = {
   selectedAudioIds: number[];
+  mediaVersions: ReadonlyMap<number, string>;
   tags: Tag[];
   playlists: Playlist[];
   clearSelection: () => void;
@@ -33,6 +34,7 @@ function resultMessage(t: TFunction, label: string, result: BatchOrganizationRes
 
 export function useBatchOrganization({
   selectedAudioIds,
+  mediaVersions,
   tags,
   playlists,
   clearSelection,
@@ -42,9 +44,9 @@ export function useBatchOrganization({
   const dialog = useDialog();
   const { t } = useTranslation();
 
-  async function execute(payload: BatchOrganizationPayload, label: string) {
+  async function execute(payload: Omit<BatchOrganizationPayload, "media_versions">, label: string) {
     try {
-      const result = await api.organizeAudioBatch(payload);
+      const result = await api.organizeAudioBatch({ ...payload, media_versions: Object.fromEntries(mediaVersions) });
       notify(
         resultMessage(t, label, result),
         result.errors.length > 0 ? "info" : "success"

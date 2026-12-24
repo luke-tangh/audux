@@ -118,7 +118,38 @@ a model-invented terminal period.
 - Tasks snapshot the provider, endpoint, model, language, and timestamp policy; retries reuse that
   snapshot.
 
+Each single transcription confirmation works once. Check the recording title and ID,
+especially when retrying. A retry targets the original recording and attempt. A replacement
+requires a new request. If the transcript changes after preview, review it again before
+submitting a single request, batch or Agent plan.
+
+Single, batch, Agent and Organization requests bind the selected files at preview time.
+If a file changes, scan and preview it again. Uploads and chunking read a verified private
+temporary copy with a generic filename. Allow free space for one full recording plus any
+chunks. Audux removes the copy after the request finishes, fails or is canceled.
+
 ## LLM
+
+Changing the ASR or LLM address clears its saved key and remote consent. Authorize the new
+address separately. A blank password field can mean that a stored key is in use. Use **Clear
+saved API key** to remove it. The settings API only reports whether a key is present.
+
+If another window saves changes to the same service, Audux keeps the unsaved form and
+reports a conflict. Copy edits you want to keep from both service tabs before using
+**Discard unsaved ASR and LLM changes and reload**. Review the current endpoint and
+remote access setting before applying your edits again.
+
+If a provider changes after confirmation, review the destination and create a new job. Jobs
+already queued cannot silently switch providers. A batch preview freezes the matching items.
+If submission is interrupted, choose **Retry** to resume that batch. After a temporary file
+error, a second preview covers only failed items with unchanged inputs. If a recording or
+the list changes, review the refreshed results and start a new batch.
+
+Single and batch analysis send the title, author and album (up to 500 characters each),
+existing description (20,000), language (64), duration and the first 12,000 transcript
+characters, including text without timestamps. The preview binds these inputs and the
+current revision, including the absence of a transcript. If they change before dispatch
+or retry, start a new analysis. Organization has its own preview for timed segments.
 
 Audux uses an OpenAI-compatible Chat Completions API. Common local endpoints include Ollama at
 `http://127.0.0.1:11434/v1` and LM Studio at `http://127.0.0.1:1234/v1`.

@@ -1,12 +1,14 @@
 # Audux v2.0 release validation checklist
 
+> `VERSION` identifies the release target, `2.0.0`. Use `1.0.0`, the only published release, as the baseline for upgrade checks.
+
 [Development and contribution](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/contributing/release-checklist.md)
 
 > Manual workflow runs validate a candidate but do not create a public GitHub Release. Push a
 > stable tag matching `VERSION` only after all three-platform evidence has been retained.
 
-The Lite release target is `2.0.0`, database schema v6, archive format v1. Tests use temporary media and
+The unreleased development branch uses database schema v11, archive format v5. Tests use temporary media and
 data directories—never the only copy of real user data.
 
 ## 1. Automated preflight
@@ -98,13 +100,13 @@ extracted from the candidate ZIP.
 uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist/audux-lite
 ```
 
-The script loads the `0.9.0-beta.1` and `1.0.0` backends from Git and creates libraries, media
-and snapshots in separate temporary home directories. It edits and restarts the packaged
-app, restores the manual and `pre_update` snapshots, and reopens each library with its old
-backend. It checks business records, full-text search, media bytes, the pre-restore safety
+The script creates libraries using the historical `0.9.0-beta.1` and `1.0.0` backends.
+It checks that the binary refuses both v6 libraries, preserves database and backup hashes,
+and leaves each library usable by its original application. In a separate v11 directory it
+edits metadata, restarts, restores a manual snapshot and checks search, media, the safety
 snapshot and SQLite integrity.
 
-Using temporary schema-v6 data:
+Using temporary schema-v11 data:
 
 - A manual backup returns `ok` from `PRAGMA quick_check`.
 - Audio, tags, playlists, transcripts, task history, settings, and search remain readable.
@@ -116,8 +118,8 @@ Using temporary schema-v6 data:
 - Lite retains a pending request and asks for manual restart.
 - Simulated target initialization failure rolls back to the pre-restore snapshot and reports
   `rolled_back`.
-- Open schema-v6 data from `0.9.0-beta.1` and `1.0.0` in Lite without migration, then rehearse rollback with the
-  [compatibility contract](../reference/compatibility.md#deprecation-backup-and-rollback).
+- Verify that v6, v7, v8, v9 and v10 databases and snapshots and v1, v2, v3 and v4 archives are rejected unchanged.
+  Test rollback using the original build and its separate directory.
 
 ## 5. Backend lifecycle and providers
 

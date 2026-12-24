@@ -8,10 +8,11 @@ from ..asr_config import (
     ASR_PROVIDER_EXTERNAL,
     normalize_asr_task_config,
 )
+from ..db import reserve_writer
 from ..local_security import _asr_privacy_warning, _llm_privacy_warning
 from ..models import Setting, now_iso
+from ..settings_reader import ProviderSettings
 from .errors import ServiceError
-
 
 ASR_SETTING_KEYS = frozenset(
     {
@@ -87,10 +88,6 @@ def _require_exact_keys(
 
 
 def _validate_asr_values(values: dict[str, str]) -> dict[str, str]:
-    # Accept the old complete form when saving an external service, leaving
-    # retired local settings untouched for rollback.
-    legacy = {"asr.model_name", "asr.device", "asr.compute_type", "asr.beam_size"}
-    values = {key: value for key, value in values.items() if key not in legacy}
     _require_exact_keys("ASR", values, ASR_SETTING_KEYS)
     disabled = values["asr.provider"] == "disabled"
     if disabled:
@@ -173,16 +170,6 @@ def _validate_llm_values(values: dict[str, str]) -> dict[str, str]:
     output_language = values["ai.output_language"]
     if output_language not in {"auto", "zh-CN", "en"}:
         raise _invalid_value("ai.output_language is not supported")
-    if (
-        _llm_privacy_warning(endpoint)
-        and not _setting_truthy(values["llm.allow_remote_endpoint"])
-    ):
-        raise ServiceError(
-            400,
-            "The non-local LLM endpoint has not been explicitly allowed.",
-            "security.remote_llm_not_allowed",
-        )
-
     result = dict(values)
     result["llm.endpoint"] = endpoint
     result["llm.model_name"] = values["llm.model_name"].strip()
@@ -197,19 +184,30 @@ def _validate_llm_values(values: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def list_settings(session: Session) -> list[Setting]:
-    return session.exec(select(Setting)).all()
+PREFERENCE_KEYS = frozenset({"scanner.hash_strategy", "ui.activity_center.enabled"})
+
+
+def _public_setting(row: Setting) -> Setting:
+    if row.key.endswith(".api_key"):
+        return Setting(
+            key=row.key.removesuffix(".api_key") + ".has_api_key",
+            value=str(bool(row.value)).lower(),
+            updated_at=row.updated_at,
+        )
+    return row
+
+
+def list_settings(session: Session, section: str | None = None) -> list[Setting]:
+    keys = {"asr": ASR_SETTING_KEYS, "llm": LLM_SETTING_KEYS}.get(section, PREFERENCE_KEYS)
+    return [_public_setting(row) for row in session.exec(select(Setting).where(Setting.key.in_(keys)))]
 
 
 def upsert_setting(session: Session, key: str, value: str) -> Setting:
+    if key not in PREFERENCE_KEYS:
+        raise _invalid_value("Use the provider settings section")
+    if value not in ({"sampled", "full"} if key == "scanner.hash_strategy" else {"true", "false"}):
+        raise _invalid_value("Invalid preference")
     row = session.get(Setting, key)
-    if key == "asr.external.endpoint" and row and row.value.strip().rstrip("/") != value.strip().rstrip("/"):
-        for name, replacement in (("asr.external.allow_remote_endpoint", "false"), ("asr.external.api_key", "")):
-            previous = session.get(Setting, name)
-            if previous:
-                previous.value = replacement
-                previous.updated_at = now_iso()
-
     if row:
         row.value = value
         row.updated_at = now_iso()
@@ -222,11 +220,27 @@ def upsert_setting(session: Session, key: str, value: str) -> Setting:
     return row
 
 
+def provider_section(session: Session, section: str) -> dict:
+    settings = ProviderSettings.read(session, section)
+    keys = ASR_SETTING_KEYS if section == "asr" else LLM_SETTING_KEYS
+    return {
+        "revision": settings.revision,
+        "items": [
+            _public_setting(Setting(key=key, value=value, updated_at=settings.timestamps[key]))
+            for key, value in settings.values.items() if key in keys
+        ],
+    }
+
+
 def update_settings_section(
     session: Session,
     section: str,
     values: dict[str, str],
-) -> list[Setting]:
+    *,
+    expected_revision: str,
+    credential: str = "keep",
+    approved_endpoint: str | None = None,
+) -> dict:
     if section == "asr":
         normalized_values = _validate_asr_values(values)
     elif section == "llm":
@@ -234,23 +248,49 @@ def update_settings_section(
     else:
         raise ServiceError(404, "Unknown settings section")
 
-    updated_at = now_iso()
-    rows: list[Setting] = []
+    prefix = "llm" if section == "llm" else "asr.external"
+    address = prefix + ".endpoint"
+    key = prefix + ".api_key"
+    endpoint = normalized_values[address]
+    remote = _llm_privacy_warning if section == "llm" else _asr_privacy_warning
+    if credential == "replace" and (not endpoint or not normalized_values[key]):
+        raise _invalid_value("A replacement credential requires an endpoint and value")
+
     try:
+        reserve_writer(session)
+        previous = ProviderSettings.read(session, section)
+        if previous.revision != expected_revision:
+            raise ServiceError(409, "Settings changed in another window. Reload and review.",
+                               "settings.conflict")
+        consent = prefix + ".allow_remote_endpoint"
+        already_approved = (
+            previous.values.get(address) == endpoint
+            and _setting_truthy(previous.values.get(consent, "false"))
+        )
+        if endpoint and remote(endpoint) and _setting_truthy(normalized_values[consent]) and not already_approved:
+            if not approved_endpoint or validate_llm_endpoint(approved_endpoint).rstrip("/") != endpoint.rstrip("/"):
+                raise ServiceError(
+                    400, "Confirm the exact remote endpoint", f"security.remote_{section}_not_allowed"
+                )
+        updated_at = now_iso()
+        if credential != "replace":
+            keep = credential == "keep" and previous.values.get(address) == endpoint
+            normalized_values[key] = previous.values.get(key, "") if keep else ""
         for key, value in normalized_values.items():
             row = session.get(Setting, key)
+            if row and row.value == value:
+                continue
             if row:
                 row.value = value
                 row.updated_at = updated_at
             else:
                 row = Setting(key=key, value=value, updated_at=updated_at)
             session.add(row)
-            rows.append(row)
+        session.flush()
+        result = provider_section(session, section)
         session.commit()
     except Exception:
         session.rollback()
         raise
 
-    for row in rows:
-        session.refresh(row)
-    return rows
+    return result

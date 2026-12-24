@@ -3,10 +3,12 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session
 
+from ..modules.jobs import analysis
 from ..db import get_session
 from ..schemas import LLMConfig, LLMModelDiscoveryConfig
 from ..response_schemas import (
     AITaskResponse,
+    AnalysisPreview,
     LLMModelsResponse,
     LLMTestResponse,
     ToolSchemasResponse,
@@ -23,9 +25,14 @@ def list_agent_tools():
     return {"tools": DEFAULT_TOOL_REGISTRY.schemas(maximum_permission="read")}
 
 
+@router.post("/audio-items/{audio_id}/analysis-preview", response_model=AnalysisPreview)
+def preview_analysis(audio_id: int, media_version: str, session: Session = Depends(get_session)):
+    return analysis.preview(session, audio_id, media_version)
+
+
 @router.post("/audio-items/{audio_id}/analyze", response_model=AITaskResponse)
-def enqueue_analyze(audio_id: int, session: Session = Depends(get_session)):
-    return ai_service.enqueue_analyze(session, audio_id)
+def enqueue_analyze(audio_id: int, fingerprint: str, session: Session = Depends(get_session)):
+    return ai_service.enqueue_analyze(session, audio_id, fingerprint)
 
 
 @router.post("/ai/test-llm", response_model=LLMTestResponse)
@@ -34,9 +41,7 @@ async def test_llm_config(payload: LLMConfig, session: Session = Depends(get_ses
 
 
 @router.post("/ai/models", response_model=LLMModelsResponse)
-async def discover_llm_models(
-    payload: LLMModelDiscoveryConfig, session: Session = Depends(get_session)
-):
+async def discover_llm_models(payload: LLMModelDiscoveryConfig, session: Session = Depends(get_session)):
     return await ai_service.discover_llm_models(session, payload)
 
 
@@ -65,10 +70,10 @@ def get_ai_task(task_id: int, session: Session = Depends(get_session)):
 
 
 @router.post("/ai-tasks/{task_id}/retry", response_model=AITaskResponse)
-def retry_ai_task(task_id: int, fingerprint: str | None = None, session: Session = Depends(get_session)):
-    return ai_service.retry_ai_task(session, task_id, fingerprint)
+def retry_ai_task(task_id: int, expected_attempt: int = Query(ge=0), fingerprint: str | None = None, session: Session = Depends(get_session)):
+    return ai_service.retry_ai_task(session, task_id, fingerprint, expected_attempt=expected_attempt)
 
 
 @router.post("/ai-tasks/{task_id}/cancel", response_model=AITaskResponse)
-def cancel_ai_task(task_id: int, session: Session = Depends(get_session)):
-    return ai_service.cancel_ai_task(session, task_id)
+def cancel_ai_task(task_id: int, expected_attempt: int = Query(ge=0), session: Session = Depends(get_session)):
+    return ai_service.cancel_ai_task(session, task_id, expected_attempt)

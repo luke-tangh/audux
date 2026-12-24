@@ -104,7 +104,7 @@ class TestSmartPlaylistApi(ApiIntegrationTest):
         add = self.mutate(
             "POST",
             f"/playlists/{playlist['id']}/items",
-            {"audio_id": first.id},
+            {"audio_id": first.id, **self.media_params(first.id)},
         )
         assert add.status_code == 409
         assert add.json()["detail"]["code"] == "playlist.rule_driven"
@@ -114,6 +114,7 @@ class TestSmartPlaylistApi(ApiIntegrationTest):
             "/audio-items/batch/organize",
             {
                 "audio_ids": [first.id],
+                "media_versions": {first.id: first.media_version},
                 "action": "add_to_playlist",
                 "playlist_id": playlist["id"],
             },
@@ -121,7 +122,8 @@ class TestSmartPlaylistApi(ApiIntegrationTest):
         assert batch.status_code == 409
         assert batch.json()["detail"]["code"] == "playlist.rule_driven"
 
-        deleted = self.mutate("DELETE", f"/playlists/{playlist['id']}")
+        path = f"/playlists/{playlist['id']}"
+        deleted = self.mutate("DELETE", path, self.deletion_params(path))
         assert deleted.status_code == 200, deleted.text
         assert deleted.json() == {"ok": True, "removed_items": 0}
 
@@ -143,7 +145,7 @@ class TestSmartPlaylistApi(ApiIntegrationTest):
             stored = session.get(AudioItem, audio.id)
             stored.transcript_status = "done"
             session.add(stored)
-            session.add(Transcript(audio_id=audio.id, full_text="动态加入"))
+            session.add(Transcript(media_version=audio.media_version, audio_id=audio.id, full_text="动态加入"))
             session.commit()
 
         dynamic = self.client.get(

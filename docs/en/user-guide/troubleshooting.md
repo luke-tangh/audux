@@ -86,6 +86,10 @@ instance. Shut down the extra instance normally; do not delete the database, WAL
 
 ## Restore was interrupted
 
+If the restore state cannot be read, startup stops before workers start. After an interrupted
+switch, Audux rebuilds the working database from the verified snapshot, even if the working
+file is missing or empty. If that fails, it attempts to restore the safety copy.
+
 Preserve the entire data directory, including `backups/`, `pending-database-restore.json` and
 SQLite sidecar files. Restart the same compatible build with the same data directory. Audux
 uses the saved phase (`prepared`, `switched` or `rollback`) to resume safely. Check Maintenance.

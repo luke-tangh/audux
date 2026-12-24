@@ -1,10 +1,15 @@
 import mimetypes
 import os
+import stat
 from pathlib import Path, PurePath
+from typing import Literal
 
-from sqlmodel import Session, select
+from sqlalchemy import update
+from sqlmodel import Session, col, select
 
 from ..db import COVERS_DIR
+from ..modules.library.media import scan_stamp
+from ..modules.library.portable import is_archive_root
 from ..models import AudioItem, LibraryRoot, now_iso
 from .errors import ServiceError
 
@@ -44,8 +49,19 @@ def resolve_media_selection(selection: PurePath, base: PurePath) -> Path | None:
     return Path(target)
 
 
+def configured_media_roots(session: Session) -> tuple[LibraryRoot, ...]:
+    roots = (root for root in session.exec(select(LibraryRoot)) if not is_archive_root(root.path))
+    return tuple(sorted(roots, key=lambda item: len(PurePath(item.path).parts), reverse=True))
+
+
 def path_within_configured_root(
     session: Session, path_value: str
+) -> tuple[Path, LibraryRoot]:
+    return resolve_in_roots(configured_media_roots(session), path_value)
+
+
+def resolve_in_roots(
+    roots: tuple[LibraryRoot, ...], path_value: str
 ) -> tuple[Path, LibraryRoot]:
     try:
         selection = absolute_media_path(path_value)
@@ -54,8 +70,7 @@ def path_within_configured_root(
 
     # Check the lexical path before touching the file. Resolve symlinks only
     # inside a matching library, then verify containment again.
-    roots = session.exec(select(LibraryRoot)).all()
-    for root in sorted(roots, key=lambda item: len(PurePath(item.path).parts), reverse=True):
+    for root in roots:
         try:
             candidate = resolve_media_selection(selection, PurePath(root.path))
             if candidate is None:
@@ -70,54 +85,48 @@ def path_within_configured_root(
     raise ServiceError(400, "Audio file path must be within a configured library root")
 
 
-def find_library_root_id_for_path(session: Session, file_path: Path) -> int | None:
-    resolved_file = file_path.expanduser().resolve()
-    roots = session.exec(select(LibraryRoot)).all()
-
-    best_root_id: int | None = None
-    best_len = -1
-
-    for root in roots:
-        if root.id is None:
-            continue
-
-        try:
-            root_path = Path(root.path).expanduser().resolve()
-            resolved_file.relative_to(root_path)
-        except (OSError, RuntimeError, ValueError):
-            continue
-
-        root_len = len(str(root_path))
-        if root_len > best_len:
-            best_root_id = root.id
-            best_len = root_len
-
-    return best_root_id
+def probe_file(path: Path) -> bool | None:
+    """An inaccessible file is not evidence of a deletion."""
+    result = probe_media(path, None)
+    return result if isinstance(result, bool) else None
 
 
-def mark_audio_missing_if_unavailable_no_commit(
-    session: Session,
-    audio: AudioItem,
-) -> bool:
-    path = Path(audio.file_path)
-    available = path.is_file()
-    set_audio_availability(session, audio, available)
-    return available
+def matches_scan(info: os.stat_result, expected: str | None) -> bool:
+    return stat.S_ISREG(info.st_mode) and (not expected or scan_stamp(info) == expected)
 
 
-def set_audio_availability(session: Session, audio: AudioItem, available: bool) -> None:
-    if audio.is_missing == available:
-        audio.is_missing = not available
-        audio.updated_at = now_iso()
-        session.add(audio)
+def probe_media(path: Path, expected: str | None) -> bool | None | Literal["changed"]:
+    if not path.is_absolute():
+        # Archive and displaced-record locators have no local file yet.
+        return False
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        return True if matches_scan(info, expected) else "changed"
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
-def mark_audio_missing_if_unavailable(session: Session, audio: AudioItem) -> bool:
-    available = mark_audio_missing_if_unavailable_no_commit(session, audio)
-    if session.is_modified(audio):
-        session.commit()
-        session.refresh(audio)
-    return available
+def set_audio_availability(session: Session, audio: AudioItem, available: bool) -> bool:
+    """Publish only the observation made for this exact row and location."""
+    if audio.is_missing != available:
+        return True
+    result = session.execute(
+        update(AudioItem).where(
+            col(AudioItem.id) == audio.id,
+            col(AudioItem.public_id) == audio.public_id,
+            col(AudioItem.media_version) == audio.media_version,
+            col(AudioItem.file_path) == audio.file_path,
+            col(AudioItem.scan_stamp) == audio.scan_stamp,
+            col(AudioItem.updated_at) == audio.updated_at,
+            col(AudioItem.is_missing) == audio.is_missing,
+        ).values(is_missing=not available, missing_on_scan=False, updated_at=now_iso())
+        .returning(col(AudioItem.id)).execution_options(synchronize_session="fetch")
+    )
+    return result.scalar_one_or_none() is not None
 
 
 def cover_media_type(path: Path) -> str:

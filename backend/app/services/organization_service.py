@@ -1,6 +1,7 @@
-from sqlalchemy import func
 from sqlmodel import Session, select
 
+from ..db import reserve_writer
+from ..modules.library.membership import next_playlist_order, resolve_tag, tag_names
 from ..logger import get_logger
 from ..models import AudioItem, AudioTag, Playlist, PlaylistItem, Tag, now_iso
 from ..modules.retrieval.indexes import stage_index_refresh
@@ -26,22 +27,8 @@ def _unique_values(values: list[int]) -> tuple[list[int], int]:
     return unique, duplicate_count
 
 
-def _normalized_tag_names(values: list[str]) -> list[str]:
-    result: list[str] = []
-    seen: set[str] = set()
-
-    for value in values:
-        name = value.strip()
-        if not name or name in seen:
-            continue
-
-        seen.add(name)
-        result.append(name)
-
-    return result
-
-
 def batch_organize_audio(session: Session, payload: dict) -> dict:
+    reserve_writer(session)
     action = payload["action"]
     requested_ids = payload["audio_ids"]
     audio_ids, duplicate_count = _unique_values(requested_ids)
@@ -65,6 +52,8 @@ def batch_organize_audio(session: Session, payload: dict) -> dict:
             errors.append({"audio_id": audio_id, "error": "Audio item not found"})
             continue
 
+        if audio.media_version != payload["media_versions"].get(audio_id):
+            raise ServiceError(409, "Selection changed. Select the recordings again.", "audio.media_changed")
         audio_by_id[audio_id] = audio
 
     changed_audio_ids: set[int] = set()
@@ -73,20 +62,11 @@ def batch_organize_audio(session: Session, payload: dict) -> dict:
 
     try:
         if action == "add_tags":
-            tag_names = _normalized_tag_names(payload.get("tag_names") or [])
-            if not tag_names:
+            names = tag_names(payload.get("tag_names") or [])
+            if not names:
                 raise ServiceError(400, "At least one tag name is required")
 
-            tags: list[Tag] = []
-            if audio_by_id:
-                for name in tag_names:
-                    tag = session.exec(select(Tag).where(Tag.name == name)).first()
-                    if not tag:
-                        tag = Tag(name=name, source="user")
-                        session.add(tag)
-                        session.flush()
-                    tags.append(tag)
-
+            tags = [resolve_tag(session, name, "user") for name in names] if audio_by_id else []
             tag_ids = [int(tag.id) for tag in tags if tag.id is not None]
             existing_links = (
                 session.exec(
@@ -171,12 +151,7 @@ def batch_organize_audio(session: Session, payload: dict) -> dict:
                     )
                 ).all()
             )
-            max_order = session.exec(
-                select(func.max(PlaylistItem.order_index)).where(
-                    PlaylistItem.playlist_id == playlist_id
-                )
-            ).one()
-            next_order = 0 if max_order is None else int(max_order) + 1
+            next_order = next_playlist_order(session, playlist_id)
 
             for audio_id in audio_by_id:
                 if audio_id in existing_audio_ids:

@@ -17,6 +17,7 @@ import SettingsAutoSaveStatus from "./SettingsAutoSaveStatus";
 type AsrSettingsTabProps = {
   externalEndpoint: string;
   externalModelName: string;
+  onClearKey?: () => void;
   externalApiKey: string;
   externalLanguage: string;
   externalTimestampPolicy: string;
@@ -62,6 +63,7 @@ type AsrSettingsTabProps = {
 export default function AsrSettingsTab({
   externalEndpoint,
   externalModelName,
+  onClearKey,
   externalApiKey,
   externalLanguage,
   externalTimestampPolicy,
@@ -152,6 +154,7 @@ export default function AsrSettingsTab({
             placeholder={t("settings.common.optional")}
             onValueChange={onExternalApiKeyChange}
           />
+          {onClearKey && <button type="button" onClick={onClearKey}>{t("settings.common.clearKey")}</button>}
 
           <TextField
             label={t("settings.asr.language")}

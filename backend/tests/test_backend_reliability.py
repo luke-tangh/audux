@@ -64,7 +64,7 @@ class TestAtomicDerivedState(ApiIntegrationTest):
 
     def test_tag_rename_rolls_back_when_fts_update_fails(self, monkeypatch):
         with Session(self.engine) as session:
-            [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["before"])
+            [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["before"], media_version=self.audio.media_version)
             tag_id = int(tag.id)
 
         monkeypatch.setattr(indexes, "refresh_indexes", self._fail_index)
@@ -77,13 +77,13 @@ class TestAtomicDerivedState(ApiIntegrationTest):
 
     def test_tag_removal_rolls_back_when_fts_update_fails(self, monkeypatch):
         with Session(self.engine) as session:
-            [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["kept"])
+            [tag] = tag_service.add_tags_to_audio(session, int(self.audio.id), ["kept"], media_version=self.audio.media_version)
             tag_id = int(tag.id)
 
         monkeypatch.setattr(indexes, "refresh_indexes", self._fail_index)
         with pytest.raises(RuntimeError, match="injected FTS failure"):
             with Session(self.engine) as session:
-                tag_service.remove_audio_tag(session, int(self.audio.id), tag_id)
+                tag_service.remove_audio_tag(session, int(self.audio.id), tag_id, media_version=self.audio.media_version)
 
         with Session(self.engine) as session:
             assert session.get(Tag, tag_id) is not None

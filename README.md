@@ -6,10 +6,11 @@ Audux is a local-first browser application for building a private audio knowledg
 local audio scanning, playback and organization, transcripts, full-text search, and controlled AI
 workflows into one library without modifying the original audio files.
 
-**Version note** — This checkout describes the Lite **2.0.0 release candidate**.
+**1.0.0 is the only published release.** This checkout contains the Lite **2.0.0 release candidate**.
 Check the tag on [GitHub Releases](https://github.com/luke-tangh/audux/releases).
 The public v1.0.0 ZIPs also use `audux-lite-` names and lack v2 options such as
-`--stop` and `--mcp`. Until a v2 tag is published, [run the candidate from source](#quick-start-for-development).
+`--stop` and `--mcp`. Until a v2 tag is published, [run the candidate from source](#quick-start-for-development)
+with a new, empty `AUDUX_DATA_DIR`. Keep your 1.0.0 library with the original application.
 
 ## Highlights
 
@@ -117,8 +118,8 @@ Open `http://127.0.0.1:5173`. The standalone development backend defaults to
   token, origin checks, and a client header for unsafe methods.
 - Remote ASR receives audio; remote LLMs receive relevant metadata and transcript text. Both
   require explicit opt-in.
-- v2.0 retains database schema v6. An unsupported schema is rejected without modifying the
-  database unless an explicit migration exists.
+- This unreleased source build requires **schema v11** and **archive v5**. Use a fresh
+  `AUDUX_DATA_DIR`. Open older libraries with their original build.
 - Agents do not receive arbitrary file, network, or shell access. Persistent changes require a
   frozen scope, preview, and approval.
 

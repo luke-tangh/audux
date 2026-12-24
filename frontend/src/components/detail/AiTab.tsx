@@ -7,6 +7,8 @@ type AiTabProps = {
   acceptedTagNames: Set<string>;
   rawContent?: string | null;
   onAnalyze: () => void;
+  canAcceptDescription: boolean;
+  canAcceptTags: boolean;
   onAcceptDescription: () => void;
   onAcceptTag: (tagName: string) => void;
   onAcceptAllTags: () => void;
@@ -18,6 +20,8 @@ export default function AiTab({
   acceptedTagNames,
   rawContent,
   onAnalyze,
+  canAcceptDescription,
+  canAcceptTags,
   onAcceptDescription,
   onAcceptTag,
   onAcceptAllTags
@@ -39,7 +43,7 @@ export default function AiTab({
         {hasAiDescription ? (
           <>
             <p>{description}</p>
-            <Button variant="filled" onClick={onAcceptDescription}>
+            <Button variant="filled" onClick={onAcceptDescription} disabled={!canAcceptDescription}>
               {t("detail.ai.acceptDescription")}
             </Button>
           </>
@@ -54,7 +58,7 @@ export default function AiTab({
         title={t("detail.ai.tags")}
         actions={
           aiTags.length > 0 ? (
-            <Button variant="text" onClick={onAcceptAllTags}>
+            <Button variant="text" disabled={!canAcceptTags} onClick={onAcceptAllTags}>
               {t("detail.ai.acceptAll")}
             </Button>
           ) : null
@@ -81,6 +85,7 @@ export default function AiTab({
                       className="tag-text-action"
                       size="sm"
                       variant="text"
+                      disabled={!canAcceptTags}
                       onClick={() => onAcceptTag(tagName)}
                     >
                       {t("detail.ai.accept")}
