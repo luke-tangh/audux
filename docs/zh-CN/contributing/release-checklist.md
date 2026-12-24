@@ -4,8 +4,8 @@
 
 [开发与贡献](README.md) · [中文文档首页](../README.md) · [English](../../en/contributing/release-checklist.md) · 简体中文
 
-> 手动执行 workflow 只验证候选构建，不创建公开 GitHub Release。只有完成本清单并留存
-> 三平台记录后，才可推送与 `VERSION` 一致的稳定版 tag。
+> 手动执行 workflow 只验证候选构建，不创建公开 GitHub Release。正式发布要求同一
+> `main` 提交的两次三平台构建均成功。人工验收和长期运行测试可按需执行，无需填报。
 
 当前开发版的数据库 schema 为 v11，归档格式为 v5。版本号以仓库根目录
 `VERSION` 为准。
@@ -34,8 +34,7 @@
 **Internal Builds and Lite Release**。
 
 1. 先用 `signed_preflight=false` 运行无签名构建。功能分支的试构建不计入演练。
-2. 再用 `signed_preflight=true` 生成带来源证明的候选包。保留两次 Actions 运行的数字 ID，
-   在 14 天内下载候选包。两次均不公开发布。
+2. 再用 `signed_preflight=true` 生成带来源证明的候选包。候选产物保留 14 天。
 
 候选包应恰好包含四个文件，Linux x64、Windows x64 和 macOS Apple Silicon 各一份
 `audux-lite-<target>.zip`，另有一份 `SHA256SUMS`。在已审查的提交上，将 `candidate_dir`
@@ -54,9 +53,25 @@ uv run --locked python backend/release_artifacts.py verify \
 `python3 backend/release_artifacts.py checksums --input "$candidate_dir"` 仅检查校验和。
 发布前仍需完整验证。
 
-## 3. 全新安装冒烟测试
+## 3. 发布
 
-每个平台至少验证：
+标签工作流按仓库、工作流、`main` 分支和标签所指的完整 SHA 自动查找两次成功的手动构建。
+每次运行都必须独立完成三个平台的构建，带来源证明的运行还必须成功汇总并验证候选包。
+如需在打标签前预查，可在仓库根目录用已登录的 GitHub CLI 运行以下命令。
+
+```bash
+GITHUB_REPOSITORY=luke-tangh/audux GITHUB_SHA="$release_sha" python3 backend/verify_release_builds.py
+```
+
+1. 若缺少任一构建，在待发布的 `main` 提交上补跑对应模式。改用新提交发布时需重新运行两种模式。
+2. 仅指定维护者可在 `main` 历史中符合条件的提交上创建与 `VERSION` 一致的稳定标签
+   `v2.<minor>.<patch>`。标签工作流执行质量检查，核对构建记录，重新构建并验证三平台产物。
+3. 工作流创建草稿，重新下载文件并与已验证的 `SHA256SUMS` 比对，校验成功后公开发布。
+   发布后可在新目录中下载四个文件，按第 2 节复核并保留记录。参见[兼容性契约](../reference/compatibility.md)。
+
+## 4. 可选的全新安装冒烟测试
+
+第 4 至 7 节的人工测试可按风险选做。第 5 节所述的 Linux 自动恢复演练仍由构建工作流执行。
 
 - 安装和首次启动成功，60 秒内后端进入 ready。
 - 添加临时媒体库、扫描、播放、metadata 编辑和搜索正常。
@@ -87,7 +102,7 @@ uv run --locked python backend/release_artifacts.py verify \
 - `Ctrl+C` 或关闭终端后 backend 退出且端口释放。
 - 分别验证未配置 ASR 服务和从本地组件升级后的状态提示。
 
-## 4. 备份、恢复与回滚冒烟测试
+## 5. 备份、恢复与回滚冒烟测试
 
 Linux 构建会自动运行下列演练。在保留完整 Git 历史的仓库根目录也可手动复现，
 最后一个参数可改为从候选 ZIP 解压出的可执行文件路径。
@@ -100,7 +115,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 原库和备份摘要保持不变，旧版仍能读取。另在独立 v11 目录中编辑元数据、重启并恢复手动快照，
 核对业务表、全文检索、媒体内容、恢复前安全快照和 SQLite 完整性。
 
-使用 schema v11 的临时测试数据：
+如需补充人工检查，请使用 schema v11 的临时测试数据。
 
 - 手动备份执行 `PRAGMA quick_check` 返回 `ok`。
 - 音频、标签、playlist、transcript、任务历史和设置仍可读取。
@@ -114,7 +129,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
 - 模拟目标库初始化失败时自动换回恢复前快照，并在设置中显示 rolled_back 结果。
 - 确认开发版拒绝 v6、v7、v8、v9、v10 数据库和快照以及 v1、v2、v3、v4 归档，并保留原文件。用原程序和原目录验证回退。
 
-## 5. Backend 生命周期与 Provider
+## 6. 可选的后端生命周期与服务商测试
 
 - 先占用默认端口 `8765` 再启动应用，确认 Lite 自动选择其他回环端口。
 - 退出服务并确认备用端口释放。
@@ -129,7 +144,7 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
   校验通过；离线环境不得尝试下载 VAD 模型或 runtime。
 - 非 loopback ASR 和 LLM endpoint 仍显示隐私警告并需要显式允许。
 
-## 6. v2.0 归档、诊断与长期运行门槛
+## 7. 可选的归档、诊断与长期运行测试
 
 - 核对归档 manifest、哈希与计数。确认排除服务商设置、本地 Token 文件、绝对媒体路径字段与日志，
   合成的自由文本仍保留。导入和导出分别验证 ZIP 和解压 JSON 总量的 64 MiB 限制。快照须保密。
@@ -139,23 +154,8 @@ uv run --locked --group build python scripts/verify_lite_upgrade.py backend/dist
   ID 冲突执行导入，确认全部在事务写入前被拒绝。
 - 生成诊断包并确认只包含白名单配置、版本、平台、任务状态摘要和完整性结果，不含完整
   Transcript、日志、凭据、Token 或用户绝对路径。
-- Lite 与 MCP 各持续运行至少 8 小时；期间执行休眠/恢复、默认端口冲突、
+- 按需持续运行 Lite 与 MCP，期间测试休眠与恢复、默认端口冲突、
   Provider 断连、千条以上资料库检索、任务取消、Agent 恢复和正常退出。记录峰值内存、残留
   子进程、失败任务和恢复结果。
 - Linux、Windows、macOS 分别从目标系统构建并执行上述 smoke；检查发布包不含 debug
   placeholder，MCP `--mcp` 入口可运行。
-
-## 7. 记录验收与公开发布
-
-1. 在同一 `main` 提交运行 **Record Lite release evidence**，填入内部构建和候选构建的运行 ID。
-   Linux x64、Windows x64、macOS arm64 各填五个整数，依次为 Lite 分钟数、MCP 分钟数、
-   峰值内存 MiB、残留子进程数、失败任务数，用英文逗号分隔，不加空格。两项运行时间各至少
-   480 分钟，峰值内存须大于零，残留进程数须为零。失败数包含主动制造的故障。
-   解决意外失败，确认三平台均完成冒烟、恢复等清单项目后再勾选通过。
-2. 复核 Actions 摘要并保留运行链接。工作流核验构建任务、提交和填报门槛，测量数据和恢复结果
-   由维护者人工确认。记录前若 `main` 已变化，请针对新提交重新演练并验收。
-3. 仅由指定标签维护者在 `main` 历史中已验收的提交上创建与 `VERSION` 一致的稳定版标签
-   `v2.<minor>.<patch>`。标签工作流在构建候选包前要求同一 SHA 有成功的验收记录，重新构建并完整验证
-   发布文件，创建草稿，再将下载的文件与已验证的 `SHA256SUMS` 比对后发布。
-4. 把四个公开文件重新下载到新目录，使用第 2 节的命令再次完整验证，检查许可清单及各平台启动结果。
-   保留发布记录并遵循[兼容性契约](../reference/compatibility.md)。

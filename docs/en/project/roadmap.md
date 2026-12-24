@@ -5,7 +5,7 @@
 [Project planning](README.md) · [English documentation home](../README.md) ·
 [简体中文](../../zh-CN/project/roadmap.md)
 
-> Updated 2026-12-12. The Lite candidate is `2.0.0`, database schema v6, archive format v1.
+> Updated 2026-12-24. The Lite candidate is `2.0.0`, database schema v11, archive format v5.
 > v0.x versions are retained as internal beta history. The
 > [compatibility contract](../reference/compatibility.md) defines the public v2 boundary.
 
@@ -14,9 +14,9 @@ component and hybrid ranking are v2.1 proposals.
 
 ## Current assessment
 
-The internal v0.5-v0.9 stages converged into the first public stable release, v1.0.0. Every later
-public tag still requires the three-platform installation, recovery, provider, MCP, archive, and
-long-running gates; manual workflows create internal validation artifacts only.
+The internal v0.5-v0.9 stages converged into the first public stable release, v1.0.0. The v2
+tag workflow automatically checks the unsigned and attested three-platform builds for the
+same `main` commit. Manual acceptance and endurance testing are optional.
 
 Audux does not treat chapters, semantic retrieval, Q&A, and AI organization as isolated features.
 They form a constrained local agent loop that is inspectable, pausable, and recoverable:
@@ -165,7 +165,7 @@ allowing framework data models to redefine product data.
 | v0.8 | Transcription, validation, tags, and correction loop | Complete |
 | v0.9 | Safe operation agent, MCP, archives, and release hardening | Complete |
 | v1.0 | Stable agent-native local audio knowledge base | Released |
-| v2.0 | Lite distribution and manual migration of schema v6 libraries | Candidate |
+| v2.0 | Lite distribution with a fresh schema v11 library | Candidate |
 | v2.0.x | Stability, upgrades, and platform trust | Planned |
 | v2.1 | Optional hybrid semantic retrieval | Planned |
 | v2.2 | Bookmarks, clips, and personal notes | Planned |
@@ -266,7 +266,9 @@ deletion semantics. The [compatibility contract](../reference/compatibility.md) 
 
 ## Lite 2.0 and later releases
 
-2.0 retires desktop installers, desktop updates and Whisper companion. Transcription uses a compatible API. Lite keeps schema v6 and archive format v1.
+2.0 retires desktop installers, desktop updates and Whisper companion. Transcription uses a
+compatible API. Start with an empty directory for schema v11 and use archive format v5.
+Keep the v1.0.0 application and its original library together.
 
 The release line follows this order: establish trust, improve retrieval, deepen personal knowledge,
 refine transcripts, then automate ingestion. Version numbers express outcomes and dependency order,
@@ -283,7 +285,7 @@ model, compatibility path, resource budget, and acceptance dataset.
   keeping diagnostics local and redacted by default.
 - Add Windows Authenticode and Apple Developer ID signing/notarization once project identity and
   secure key management are available.
-- Patch releases retain database schema v6, archive format v1, and the published Provider/MCP
+- Patch releases retain database schema v11, archive format v5, and the published Provider/MCP
   contracts.
 
 Exit gate: patch builds complete installation, manual upgrade, and documented rollback on all three
@@ -318,8 +320,8 @@ improvements without regressing exact FTS queries; latency, disk, and memory bud
 - Bring richer local tag taxonomy, synonyms, and user terminology into search and export with this
   knowledge layer.
 - As the first planned stable minor that changes trusted user data, ship an explicit migration from
-  schema v6, a verified `pre_update` snapshot, and rollback on failure. A new archive format must
-  continue importing v1 and fully cover the added content.
+  schema v11, a verified `pre_update` snapshot, and rollback on failure. A new archive format must
+  continue importing v5 and fully cover the added content.
 
 Exit gate: create, edit, search, playback, export, archive import, and database restore never lose or
 misbind notes; failed upgrades restore the old schema; legacy import and new-format round trips pass

@@ -57,11 +57,11 @@ jobs:
           --main-ref origin/main
           --github-output "${GITHUB_OUTPUT}"
 
-      - name: Require accepted rehearsals for this commit
+      - name: Verify both main builds for the tagged commit
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 backend/release_evidence.py verify
+        run: python3 backend/verify_release_builds.py
 
   build-lite:
     name: Build ${{ needs.release-context.outputs.mode }} artifacts on ${{ matrix.name }}

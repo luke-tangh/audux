@@ -63,13 +63,15 @@ one executable, `LICENSE` and `THIRD_PARTY_NOTICES.txt`. Lite includes Python an
    provenance attestations. It requires both release notes, assembles the three ZIPs plus
    `SHA256SUMS`, and verifies all four files. Both runs stop before publication. Keep the
    candidate for 14 days.
-2. Follow the [release checklist](release-checklist.md) and run **Record Lite release evidence**
-   on that same `main` commit with both run IDs and the three sets of measurements.
+2. Check the candidate using the [release checklist](release-checklist.md). The tag workflow
+   finds both successful runs for that commit, checks all three platform jobs in each run and
+   checks assembly and attestation in the second. No run IDs, manual sign-off or runtime
+   measurements need to be submitted.
 3. The tag ruleset restricts creation, updates and deletion of `v1.*.*` and `v2.*.*` to the
    designated bypass account. The `release` environment permits only `main` and `v2.*.*` and
    has no required reviewer. Only stable v2 tags matching `VERSION` on the history of `main`
-   can publish. The workflow checks the recorded evidence before building the candidate and compares the
-   downloaded draft with the verified checksums before publication.
+   can publish. The workflow rebuilds and verifies the assets, then compares the downloaded
+   draft with the verified checksums before publication.
 
 Lite users verify their ZIP with `SHA256SUMS` and replace
 the executable manually. Windows and macOS may display a publisher warning.

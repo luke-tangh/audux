@@ -5,7 +5,7 @@
 1. [Development and testing](development.md): repository layers, dependencies, commands, and the
    validation matrix.
 2. [Build and release validation](building.md) covers Lite, provenance verification and internal builds.
-3. [v2 release validation checklist](release-checklist.md): three-platform smoke tests, recovery,
-   providers, MCP, archives, and long-running gates.
+3. The [v2 release validation checklist](release-checklist.md) covers required build and
+   publication checks and optional manual tests.
 
 Read the [repository guidelines](../../../AGENTS.md) and [PR instructions](../../../CONTRIBUTING.md). Use temporary data for tests and keep user libraries and credentials out of build artifacts.

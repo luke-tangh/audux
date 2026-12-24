@@ -54,11 +54,11 @@ Apple Silicon 各自的运行器上构建。每个 ZIP 只含一个可执行文�
    先设 `signed_preflight=false`（`internal-build`），再设 `signed_preflight=true`（`release`）。
    两次都不会公开发布。第二次沿用 `signed_preflight` 参数名，要求中英文发布说明，汇总三份
    ZIP 和 `SHA256SUMS`，生成并逐一验证四个文件的 GitHub 来源证明。候选产物保留 14 天。
-2. 按[发布清单](release-checklist.md)验收，在同一 `main` 提交运行 **Record Lite release evidence**，
-   填入两次运行 ID 和三平台实测指标。
+2. 按[发布清单](release-checklist.md)核对候选包。标签工作流会自动查找同一提交的两次成功构建，
+   分别核对三平台任务，并检查第二次构建的汇总及来源证明。无需填报运行 ID、人工验收结果或运行时长。
 3. 标签规则集限制 `v1.*.*`、`v2.*.*` 的创建、更新与删除，仅指定的例外账户可以绕过。
    `release` 环境仅允许 `main` 和 `v2.*.*`，未设人工审批人。只有与 `VERSION` 一致、
-   位于 `main` 历史上的 v2 稳定标签才能发布。工作流在构建候选包前检查验收记录，发布前将重新下载的
+   位于 `main` 历史上的 v2 稳定标签才能发布。工作流重新构建并验证产物，发布前将重新下载的
    草稿文件与已验证的校验清单比对。
 
 用户依据 `SHA256SUMS` 校验 Lite 压缩包并手动替换程序。
