@@ -3,14 +3,14 @@ name = "audux"
 version = "2.0.0"
 requires-python = ">=3.12.16,<3.13"
 dependencies = [
-    "fastapi==0.166.0",
-    "uvicorn==0.56.0",
-    "sqlmodel==0.0.50",
+    "fastapi==0.170.3",
+    "uvicorn==0.58.0",
+    "sqlmodel==0.0.58",
     "pydantic==2.14.4",
     "mutagen==1.48.1",
-    "python-multipart==0.0.34",
+    "python-multipart==0.0.37",
     "httpx==0.29.0",
-    "numpy==2.5.5",
+    "numpy==2.6.0",
     "onnxruntime==1.32.0",
 ]
 
@@ -20,10 +20,10 @@ build = [
     "pyinstaller-hooks-contrib==2026.11",
 ]
 test = [
-    "mypy>=2.4.1",
+    "mypy>=2.5.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
